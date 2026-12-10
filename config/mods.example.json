@@ -1,0 +1,100 @@
+[
+  {
+    "id": "oebyz-phoenix",
+    "game": "eu5",
+    "name": "OEBYZ-Phoenix",
+    "source": {
+      "type": "git",
+      "repo": "miscos330/OEBYZ-Phoenix"
+    },
+    "include": [
+      "README.md",
+      "CHANGELOG.md",
+      "main_menu/localization/simp_chinese/**/*.yml",
+      "main_menu/localization/english/**/*.yml",
+      "in_game/localization/**/*.yml",
+      "in_game/events/**/*.txt",
+      "in_game/common/**/*.txt",
+      "main_menu/common/**/*.txt"
+    ],
+    "exclude": [
+      "**/.git/**",
+      "**/gfx/**",
+      "**/*.dds",
+      "**/*.png"
+    ],
+    "namespacePrefix": "byz_",
+    "faqPath": "README.md"
+  },
+  {
+    "id": "qyvaria-zh",
+    "game": "eu5",
+    "name": "Qyvaria 简中汉化",
+    "source": {
+      "type": "local",
+      "path": ""
+    },
+    "include": [
+      "README.md",
+      "main_menu/localization/**/*.yml",
+      "in_game/localization/**/*.yml"
+    ],
+    "exclude": [
+      "**/.git/**",
+      "**/*.dds",
+      "**/*.png"
+    ],
+    "namespacePrefix": "qy_",
+    "faqPath": "README.md"
+  },
+  {
+    "id": "dh-shattered-dawn",
+    "game": "hoi4",
+    "name": "Darkest Hour Shattered Dawn",
+    "source": {
+      "type": "git",
+      "repo": "miscos330/Darkest-Hour-Shattered-Dawn"
+    },
+    "include": [
+      "README.md",
+      "CHANGELOG.md",
+      "docs/wiki/**/*.md",
+      "mod/localisation/**/*_l_simp_chinese.yml",
+      "mod/localisation/**/*_l_english.yml",
+      "mod/events/**/*.txt",
+      "mod/common/**/*.txt",
+      "mod/history/**/*.txt",
+      "mod/interface/**/*.gfx"
+    ],
+    "exclude": [
+      "**/.git/**",
+      "**/gfx/**",
+      "**/*.dds",
+      "**/*.tga",
+      "**/*.png"
+    ],
+    "namespacePrefix": "dh_",
+    "faqPath": "README.md"
+  },
+  {
+    "id": "mod-yuanmo",
+    "game": "tw3k",
+    "name": "元末",
+    "source": {
+      "type": "git",
+      "repo": "your-name/your-tw3k-mod"
+    },
+    "include": [
+      "README.md",
+      "**/*.md",
+      "**/*.lua",
+      "**/*.tsv"
+    ],
+    "exclude": [
+      "**/.git/**",
+      "**/*.pack"
+    ],
+    "namespacePrefix": "ym_",
+    "faqPath": "README.md"
+  }
+]

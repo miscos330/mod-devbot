@@ -1,0 +1,8 @@
+{
+  "name": "Mod DevBot 多游戏模组 QQ 群机器人",
+  "description": "面向 EU5 / HOI4 / 全面战争三国模组玩家群的本地 QQ 机器人控制台：LuckyLillia OneBot v11 接入，模组本地化与脚本只读检索问答，error.log 清洗，按模组的 BUG 工单收集与去重。",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

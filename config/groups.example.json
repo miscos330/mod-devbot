@@ -1,0 +1,30 @@
+[
+  {
+    "groupId": "789123456",
+    "name": "EU5 模组内测开发群",
+    "modIds": ["oebyz-phoenix", "qyvaria-zh"],
+    "role": "internal",
+    "aiMaxPerMin": 12
+  },
+  {
+    "groupId": "789123457",
+    "name": "OEBYZ-Phoenix 玩家交流群",
+    "modIds": ["oebyz-phoenix"],
+    "role": "public",
+    "aiMaxPerMin": 6
+  },
+  {
+    "groupId": "789123458",
+    "name": "HOI4 Darkest Hour 玩家群",
+    "modIds": ["dh-shattered-dawn"],
+    "role": "public",
+    "aiMaxPerMin": 6
+  },
+  {
+    "groupId": "789123459",
+    "name": "全战三国《元末》内测群",
+    "modIds": ["mod-yuanmo"],
+    "role": "internal",
+    "aiMaxPerMin": 10
+  }
+]
