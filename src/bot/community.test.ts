@@ -481,3 +481,28 @@ test('a rare name beats a common one, and a subsection counts its parent heading
   assert.equal(byQuestion[0].section.page, '近世开局');
   assert.equal(byQuestion[0].section.heading, '波斯与印度');
 });
+
+test('a name answers with the table that lists it, not with pages that mention it in passing', () => {
+  const s = [
+    ...parseWikiPage(
+      '## 中世至近世\n\n| 纪元 | 书签 | 看点 |\n| 1644 | 甲申鼎革 | 李自成兵临北京，清军在山海关外待机，吴三桂与南明诸镇各自抉择。 |',
+      '剧本与纪元',
+      MOD.id,
+      SLUG
+    ),
+    ...parseWikiPage('## v70.0\n\n- 新增甲申鼎革事件链，吴三桂、李自成等人物登场。', '更新日志', MOD.id, SLUG),
+    ...parseWikiPage(
+      '## 1644：甲申鼎革\n\n### 东亚与中原\n\n| 国家 | 开局君主 | 开局看点 |\n| 大顺政权（CSH） | 大顺闯王·李自成 | 闯王定都西安。 |\n| 关宁军（WPX） | 关宁总兵·吴三桂 | 吴三桂手握关宁铁骑。 |\n\n### 西欧与中欧\n\n| 法兰西王国（FRA） | 路易十四 | 幼主在位。 |',
+      '近世开局',
+      MOD.id,
+      SLUG
+    ),
+    ...parseWikiPage('## 军区\n\n军区是拜占庭的地方军政单位。', '东罗马玩法', MOD.id, SLUG),
+  ];
+  const hit = searchWiki('吴三桂', s)[0];
+  assert.equal(hit.section.heading, '东亚与中原');
+  assert.ok(hit.excerpt.some((l) => l.includes('关宁总兵·吴三桂')));
+  assert.equal(searchWiki('李自成', s)[0].section.heading, '东亚与中原');
+  // A word that names the page still answers with that page.
+  assert.equal(searchWiki('军区', s)[0].section.page, '东罗马玩法');
+});

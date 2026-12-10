@@ -213,6 +213,26 @@ function maximal(matched: Set<string>): Set<string> {
   return new Set(all.filter((t) => !all.some((o) => o !== t && o.includes(t))));
 }
 
+// Release notes mention everything once in passing; a player asking about a name wants
+// the page that describes it, so their body matches count for less.
+const CHANGELOG_PAGE = /^(更新日志|changelog(-en)?)$|^v\d/i;
+const CHANGELOG_FACTOR = 0.6;
+
+/**
+ * Extra weight, in multiples of the phrase's own weight, for a section that is about the
+ * phrase rather than mentioning it: the whole phrase appears (not just its pieces), it fills
+ * a short table cell (a "国家 | 君主" row naming it), and it recurs on several lines.
+ */
+function entryWeight(phrase: string, lines: string[]): number {
+  const hits = lines.filter((l) => l.toLowerCase().includes(phrase));
+  if (hits.length === 0) return 0;
+  const cellMax = Math.max(12, phrase.length * 2 + 4);
+  const inShortCell = hits.some((l) =>
+    l.includes(' | ') && l.split(' | ').some((c) => c.length <= cellMax && c.toLowerCase().includes(phrase))
+  );
+  return 1 + (inShortCell ? 1 : 0) + 0.25 * Math.min(3, hits.length - 1);
+}
+
 // Body matches stop adding up past this, so one long section cannot win on volume alone.
 const BODY_CAP = 24;
 
@@ -268,6 +288,8 @@ export function rankWikiSections(query: string, sections: WikiSection[]): WikiHi
   const idf = inverseFrequency(tokens, pool);
   const weight = (t: string) => (t.length >= 3 ? 2 : 1) * idf.get(t)!;
   const sum = (set: Set<string>) => [...maximal(set)].reduce((s, t) => s + weight(t), 0);
+  // The query's own words, unsplit ("吴三桂", not "吴三"/"三桂").
+  const phrases = [...maximal(new Set(tokens))].filter((t) => t.length >= 3);
   const hits: WikiHit[] = [];
 
   for (const section of pool) {
@@ -299,7 +321,14 @@ export function rankWikiSections(query: string, sections: WikiSection[]): WikiHi
     const need = Math.min(2, tokens.length);
     const strongHead = headMatched.size >= need || [...headMatched].some((t) => t.length >= 3);
     if (!strongHead && bodyMatched.size < need) continue;
-    const raw = 3 * sum(headMatched) + 3 * sum(parentOnly) + Math.min(BODY_CAP, sum(bodyMatched));
+    let body = sum(bodyMatched);
+    // A phrase already in the title or headings has located the section; repeating it in the
+    // body says nothing more about which section is the entry for it.
+    for (const p of phrases) {
+      if (!title.includes(p) && !heading.includes(p) && !parent.includes(p)) body += entryWeight(p, section.lines) * weight(p);
+    }
+    if (CHANGELOG_PAGE.test(section.page)) body *= CHANGELOG_FACTOR;
+    const raw = 3 * sum(headMatched) + 3 * sum(parentOnly) + Math.min(BODY_CAP, body);
     hits.push({
       section,
       score: Math.round(raw * 10) / 10,
