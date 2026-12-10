@@ -8,6 +8,8 @@ export interface WikiSection {
   page: string;
   pageTitle: string;
   heading: string;
+  /** Heading of the enclosing section, for a subsection ("1644：…" above "波斯与印度"). */
+  parent?: string;
   anchor: string;
   lang: 'zh' | 'en';
   /** Plain text, one display line per entry. */
@@ -80,6 +82,8 @@ export function parseWikiPage(content: string, page: string, modId: string, slug
   const lang: 'zh' | 'en' = isEnglishPage(page) ? 'en' : 'zh';
   const sections: WikiSection[] = [];
   let heading = pageTitle;
+  let parent: string | undefined;
+  let upper = '';
   let lines: string[] = [];
   let inFence = false;
 
@@ -92,6 +96,7 @@ export function parseWikiPage(content: string, page: string, modId: string, slug
         page,
         pageTitle,
         heading,
+        ...(parent ? { parent } : {}),
         anchor,
         lang,
         lines: kept,
@@ -112,6 +117,12 @@ export function parseWikiPage(content: string, page: string, modId: string, slug
     if (h) {
       flush();
       heading = stripInlineMarkdown(h[2]);
+      if (h[1].length <= 2) {
+        upper = heading;
+        parent = undefined;
+      } else {
+        parent = upper || undefined;
+      }
       continue;
     }
     let line = raw.trim();
@@ -136,7 +147,7 @@ export function parseWikiPage(content: string, page: string, modId: string, slug
 // tokenising, so CJK n-grams never straddle it ("些架", "么开").
 const QUESTION_WORDS = [
   '会发生什么', '发生什么', '会怎么样', '会怎样', '有什么用', '有什么效果', '什么效果', '效果是什么', '是干什么的', '干什么用', '是什么意思', '是什么',
-  '为什么', '有没有', '能不能', '怎么样', '哪些', '如何', '怎么', '怎样', '什么', '目前', '现在', '请问',
+  '为什么', '有没有', '能不能', '怎么样', '哪些', '如何', '怎么', '怎样', '什么', '目前', '现在', '请问', '是谁', '谁',
   '一下', '可以', '都有', '是否', '哪里', '哪个', '的话', '这个', '那个', '吗', '呢', '呀', '啊',
 ];
 
@@ -193,6 +204,35 @@ function overviewHits(sections: WikiSection[], lang: 'zh' | 'en', limit: number)
   return out.slice(0, limit);
 }
 
+/**
+ * The matched words that are not part of a longer matched word, so the eleven pieces of
+ * "穆罕默德汗" (穆罕, 罕默, …) count once, as the whole name.
+ */
+function maximal(matched: Set<string>): Set<string> {
+  const all = [...matched];
+  return new Set(all.filter((t) => !all.some((o) => o !== t && o.includes(t))));
+}
+
+// Body matches stop adding up past this, so one long section cannot win on volume alone.
+const BODY_CAP = 24;
+
+/**
+ * Weight per query token: 1 for a word most sections contain, rising toward ~2.5 for one
+ * found in a single section. A rare name ("纳兹尔") then outweighs a common one ("穆罕默德汗")
+ * that happens to appear more often elsewhere.
+ */
+function inverseFrequency(tokens: string[], pool: WikiSection[]): Map<string, number> {
+  const texts = pool.map((s) => `${s.pageTitle}\n${s.heading}\n${s.lines.join('\n')}`.toLowerCase());
+  const n = texts.length;
+  if (n < 2) return new Map(tokens.map((t) => [t, 1]));
+  const out = new Map<string, number>();
+  for (const t of tokens) {
+    const df = texts.reduce((c, x) => c + (x.includes(t) ? 1 : 0), 0);
+    out.set(t, 1 + Math.log(n / (1 + df)) / Math.log(n));
+  }
+  return out;
+}
+
 function hasCjk(s: string): boolean {
   return /[一-鿿]/.test(s);
 }
@@ -200,55 +240,9 @@ function hasCjk(s: string): boolean {
 export function searchWiki(query: string, sections: WikiSection[], limit = 3): WikiHit[] {
   const wantLang: 'zh' | 'en' = hasCjk(query) ? 'zh' : 'en';
   if (isOverviewQuery(query)) return overviewHits(sections, wantLang, limit);
-  const tokens = wikiQueryTokens(query);
-  if (tokens.length === 0) return [];
-  const hits: WikiHit[] = [];
-
-  for (const section of sections) {
-    if (section.lang !== wantLang || NOT_SEARCHED.test(section.page)) continue;
-    const title = section.pageTitle.toLowerCase();
-    const heading = section.heading.toLowerCase();
-    let score = 0;
-    let sectionBonus = 0;
-    const headMatched = new Set<string>();
-    const bodyMatched = new Set<string>();
-    const lineScores = section.lines.map(() => 0);
-    for (const t of tokens) {
-      const weight = t.length >= 3 ? 2 : 1;
-      const inTitle = title.includes(t);
-      const inHeading = heading.includes(t);
-      if (inTitle || inHeading) {
-        score += 3 * weight;
-        headMatched.add(t);
-      }
-      // A word only this section's heading carries ("开启" in "怎样开启…") decides which
-      // section represents its page; it does not change how pages rank against each other.
-      if (inHeading && !inTitle) sectionBonus += weight;
-      section.lines.forEach((l, i) => {
-        if (l.toLowerCase().includes(t)) {
-          lineScores[i] += weight;
-          bodyMatched.add(t);
-        }
-      });
-    }
-    score += Math.min(12, [...bodyMatched].reduce((s, t) => s + (t.length >= 3 ? 2 : 1), 0));
-    // Require a real topical match: one stray bigram ("计划" in "凤凰计划") is not enough,
-    // in the heading or in the body.
-    const need = Math.min(2, tokens.length);
-    const strongHead = headMatched.size >= need || [...headMatched].some((t) => t.length >= 3);
-    if (!strongHead && bodyMatched.size < need) continue;
-
-    hits.push({ section, score, excerpt: pickExcerpt(section.lines, lineScores), sectionBonus });
-  }
-
-  hits.sort(
-    (a, b) =>
-      b.score - a.score ||
-      a.section.lines.join('').length - b.section.lines.join('').length ||
-      a.section.order - b.section.order
-  );
+  const hits = rankWikiSections(query, sections);
   // One hit per page keeps the "also see" list varied. Pages rank by their best section;
-  // the page is then represented by the section whose own heading matches the query best.
+  // the page is then represented by the section that best combines score and own-heading match.
   const pageKey = (h: WikiHit) => `${h.section.modId}::${h.section.page}`;
   const seen = new Set<string>();
   const out: WikiHit[] = [];
@@ -258,15 +252,68 @@ export function searchWiki(query: string, sections: WikiSection[], limit = 3): W
     seen.add(key);
     const best = hits
       .filter((x) => pageKey(x) === key)
-      .reduce((a, b) => {
-        const ab = a.sectionBonus ?? 0;
-        const bb = b.sectionBonus ?? 0;
-        return bb > ab || (bb === ab && b.score > a.score) ? b : a;
-      });
+      .reduce((a, b) => (b.score + (b.sectionBonus ?? 0) / 2 > a.score + (a.sectionBonus ?? 0) / 2 ? b : a));
     out.push(best);
     if (out.length >= limit) break;
   }
   return out;
+}
+
+/** Every section that matches the query, best first (several per page). */
+export function rankWikiSections(query: string, sections: WikiSection[]): WikiHit[] {
+  const wantLang: 'zh' | 'en' = hasCjk(query) ? 'zh' : 'en';
+  const tokens = wikiQueryTokens(query);
+  if (tokens.length === 0) return [];
+  const pool = sections.filter((s) => s.lang === wantLang && !NOT_SEARCHED.test(s.page));
+  const idf = inverseFrequency(tokens, pool);
+  const weight = (t: string) => (t.length >= 3 ? 2 : 1) * idf.get(t)!;
+  const sum = (set: Set<string>) => [...maximal(set)].reduce((s, t) => s + weight(t), 0);
+  const hits: WikiHit[] = [];
+
+  for (const section of pool) {
+    const title = section.pageTitle.toLowerCase();
+    const heading = section.heading.toLowerCase();
+    const parent = (section.parent ?? '').toLowerCase();
+    const headMatched = new Set<string>();
+    const ownHead = new Set<string>();
+    const parentOnly = new Set<string>();
+    const bodyMatched = new Set<string>();
+    const lineScores = section.lines.map(() => 0);
+    for (const t of tokens) {
+      const inTitle = title.includes(t);
+      const inHeading = heading.includes(t);
+      if (inTitle || inHeading) headMatched.add(t);
+      else if (parent.includes(t)) parentOnly.add(t);
+      // A word only this section's heading carries ("开启" in "怎样开启…") decides which
+      // section represents its page; it does not change how pages rank against each other.
+      if (inHeading && !inTitle) ownHead.add(t);
+      section.lines.forEach((l, i) => {
+        if (l.toLowerCase().includes(t)) {
+          lineScores[i] += weight(t);
+          bodyMatched.add(t);
+        }
+      });
+    }
+    // Require a real topical match: one stray bigram ("计划" in "凤凰计划") is not enough,
+    // in the heading or in the body.
+    const need = Math.min(2, tokens.length);
+    const strongHead = headMatched.size >= need || [...headMatched].some((t) => t.length >= 3);
+    if (!strongHead && bodyMatched.size < need) continue;
+    const raw = 3 * sum(headMatched) + 3 * sum(parentOnly) + Math.min(BODY_CAP, sum(bodyMatched));
+    hits.push({
+      section,
+      score: Math.round(raw * 10) / 10,
+      excerpt: pickExcerpt(section.lines, lineScores),
+      sectionBonus: sum(ownHead),
+    });
+  }
+
+  return hits.sort(
+    (a, b) =>
+      b.score - a.score ||
+      a.section.lines.join('').length - b.section.lines.join('').length ||
+      a.section.order - b.section.order
+  );
 }
 
 const EXCERPT_LINES = 4;

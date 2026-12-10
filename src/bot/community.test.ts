@@ -452,3 +452,32 @@ test('script-value amounts read as plain words', async () => {
   assert.equal(amount('prestige_large_penalty'), '大幅减少');
   assert.equal(amount('some_value'), '增加');
 });
+
+test('a rare name beats a common one, and a subsection counts its parent heading', () => {
+  const s = [
+    ...parseWikiPage(
+      '## 1444：瓦尔纳次日\n\n### 东欧与草原\n\n| 国家 | 开局君主 |\n| 喀山汗国 | 兀鲁·穆罕默德汗 |\n| 大帐汗国 | 曲出·穆罕默德汗 |',
+      '中世开局',
+      MOD.id,
+      SLUG
+    ),
+    ...parseWikiPage(
+      '## 1644：甲申鼎革\n\n开局日期 1644 年 4 月 18 日。\n\n### 波斯与印度\n\n北方布哈拉汗国扼守丝路。\n\n| 国家 | 开局君主 |\n| 布哈拉汗国 | 纳兹尔·穆罕默德汗 |\n| 比贾布尔 | 穆罕默德·阿迪尔·沙阿 |\n\n### 东亚与中原\n\n| 大清 | 多尔衮 |',
+      '近世开局',
+      MOD.id,
+      SLUG
+    ),
+    ...parseWikiPage('## 1644 开局\n\n开局时先进行甲申鼎革。', '局势总览', MOD.id, SLUG),
+  ];
+  const persia = s.find((x) => x.heading === '波斯与印度')!;
+  assert.equal(persia.parent, '1644：甲申鼎革');
+  assert.equal(s.find((x) => x.heading === '1644：甲申鼎革')!.parent, undefined);
+
+  const byName = searchWiki('纳兹尔·穆罕默德汗', s);
+  assert.equal(byName[0].section.heading, '波斯与印度');
+  assert.ok(byName[0].excerpt.some((l) => l.includes('纳兹尔')));
+
+  const byQuestion = searchWiki('1644开局布哈拉的君主是谁', s);
+  assert.equal(byQuestion[0].section.page, '近世开局');
+  assert.equal(byQuestion[0].section.heading, '波斯与印度');
+});
