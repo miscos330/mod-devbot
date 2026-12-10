@@ -170,7 +170,7 @@ class Explainer {
         for (const b of branches) {
           const pct = Math.round((Number(b.key) / total) * 100);
           const inner = this.effects(b.children!.filter((c) => c.key !== 'modifier'), who);
-          out.push(`${pct}% 概率：${inner.length ? inner.join('；') : '无事发生'}`);
+          out.push(`${pct}% 概率：${inner.length ? joinClauses(inner) : '无事发生'}`);
         }
       } else if (k === 'if' || k === 'else_if' || k === 'else') {
         if (kids) out.push(...this.effects(kids.filter((c) => c.key !== 'limit'), who));
@@ -204,6 +204,11 @@ class Explainer {
 }
 
 /** "220" -> "+220"; script values such as prestige_mild_bonus -> "小幅增加". */
+/** Clauses joined with "；"; a clause's own closing "。" would read as "。；". */
+export function joinClauses(parts: string[]): string {
+  return parts.map((x, i) => (i < parts.length - 1 ? x.replace(/[。；;.\s]+$/u, '') : x)).join('；');
+}
+
 export function amount(v: string): string {
   const num = Number(v);
   if (Number.isFinite(num)) return `${num > 0 ? '+' : ''}${v}`;
@@ -292,7 +297,7 @@ export function explainEvent(eventId: string, code: string, matchedKey: string, 
     const trig = opt.children!.find((c) => c.key === 'trigger')?.children;
     if (trig?.length) {
       const conds = ex.conditions(trig, collectSetVariables(opt.children!));
-      if (conds.length) lines.push(`条件：${conds.join('；')}`);
+      if (conds.length) lines.push(`条件：${joinClauses(conds)}`);
     }
     const eff = optionEffects(opt);
     lines.push(...(eff.length ? ['效果：', ...eff.map((e) => `• ${e}`)] : ['效果：游戏内悬停该选项可见。']));
@@ -305,7 +310,7 @@ export function explainEvent(eventId: string, code: string, matchedKey: string, 
   lines.push('选项：');
   for (const o of options.slice(0, 5)) {
     const eff = optionEffects(o).filter((e) => !e.startsWith('提示：'));
-    lines.push(`• ${optionName(o)}${eff.length ? `：${clip(eff.join('；'), 80)}` : ''}`);
+    lines.push(`• ${optionName(o)}${eff.length ? `：${clip(joinClauses(eff), 80)}` : ''}`);
   }
   if (options.length > 5) lines.push(`…… 共 ${options.length} 个选项`);
   return lines.join('\n');

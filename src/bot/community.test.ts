@@ -533,3 +533,13 @@ test('a wiki table row for the name answers first; the matching event becomes a 
   assert.notEqual(proseHits[0]?.entry, true);
   assert.match(buildPlayerReply('李自成', proseHits, [eventHit], links, explain, '李自成'), /^事件「闯王李自成」/);
 });
+
+test('effect clauses never read as "。；"', async () => {
+  const { joinClauses } = await import('./scriptExplain');
+  assert.equal(
+    joinClauses(['国家获得「康熙平藩」（25 年）：大清步入盛世高峰。', '人力 +40', '金钱 +400']),
+    '国家获得「康熙平藩」（25 年）：大清步入盛世高峰；人力 +40；金钱 +400'
+  );
+  assert.equal(joinClauses(['威望 -25']), '威望 -25');
+  assert.equal(joinClauses(['人力 +40', '获得圣杯：寿数长。']), '人力 +40；获得圣杯：寿数长。');
+});
