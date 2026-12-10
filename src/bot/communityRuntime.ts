@@ -151,8 +151,9 @@ export class CommunityRuntime {
         }
         this.wiki.set(mod.id, readWikiDir(dir, mod.id, slug));
       } catch {
-        // No wiki for this repo (or GitHub unreachable): keep whatever was indexed before.
-        if (!this.wiki.has(mod.id)) this.wiki.set(mod.id, []);
+        // No wiki for this repo, or GitHub unreachable. A fetch that fails right after a restart
+        // must not leave the bot wiki-less for an hour: fall back to the checkout already on disk.
+        if (!this.wiki.get(mod.id)?.length) this.wiki.set(mod.id, readWikiDirSafe(dir, mod.id, slug));
       }
     }
   }
@@ -415,6 +416,14 @@ export class CommunityRuntime {
 
 function issuesToken(): string {
   return process.env.GITHUB_ISSUES_TOKEN?.trim() || '';
+}
+
+function readWikiDirSafe(dir: string, modId: string, slug: string): WikiSection[] {
+  try {
+    return fs.existsSync(dir) ? readWikiDir(dir, modId, slug) : [];
+  } catch {
+    return [];
+  }
 }
 
 export function readWikiDir(dir: string, modId: string, slug: string): WikiSection[] {

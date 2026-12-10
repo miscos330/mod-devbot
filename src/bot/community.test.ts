@@ -543,3 +543,14 @@ test('effect clauses never read as "。；"', async () => {
   assert.equal(joinClauses(['威望 -25']), '威望 -25');
   assert.equal(joinClauses(['人力 +40', '获得圣杯：寿数长。']), '人力 +40；获得圣杯：寿数长。');
 });
+
+test('a failed wiki sync after a restart falls back to the checkout on disk', async () => {
+  const { rt, dir } = runtime();
+  rt.setWikiSections(MOD.id, []);
+  const wikiDir = path.join(dir, 'wikis', MOD.id);
+  // An empty .git makes `git fetch` fail at once, like an unreachable GitHub, without touching the network.
+  fs.mkdirSync(path.join(wikiDir, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(wikiDir, 'Home.md'), '# 首页\n\n## 当前版本\n\n适配 EU5 1.4.10。\n');
+  await rt.syncWikis();
+  assert.ok(rt.wikiSections([MOD.id]).some((s) => s.page === 'Home'));
+});
