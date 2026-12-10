@@ -879,6 +879,23 @@ function findRelatedScript(ref: ModRefIndex | undefined, key: string, baseKey: s
   );
 }
 
+/**
+ * key -> text over the localisation files in `docs`; first definition wins, as in game.
+ * Files whose path mentions `preferLang` (e.g. "simp_chinese") are read first, so a
+ * Chinese question is answered from the Chinese text even when English files are indexed.
+ */
+export function buildLocLookup(docs: ModDocument[], preferLang?: string): (key: string) => string | undefined {
+  const map = new Map<string, string>();
+  const ordered = preferLang
+    ? [...docs].sort((a, b) => Number(b.path.includes(preferLang)) - Number(a.path.includes(preferLang)))
+    : docs;
+  for (const doc of ordered) {
+    if (doc.kind !== 'localization') continue;
+    for (const { entry } of cachedLocEntries(doc)) if (!map.has(entry.key)) map.set(entry.key, entry.text);
+  }
+  return (key) => map.get(key);
+}
+
 export function searchModKnowledge(
   query: string,
   docs: ModDocument[],

@@ -13,6 +13,7 @@ import {
   buildDeterministicQaReply,
   sanitizeReplyForGroupRole,
   searchModKnowledge,
+  buildLocLookup,
 } from './src/bot/modIndex';
 import { parseErrorLog } from './src/bot/errorLogParser';
 import {
@@ -32,6 +33,11 @@ import { generateDeploymentArtifacts } from './src/bot/deployBundle';
 import { OneBotClient } from './src/bot/onebot';
 import { GitSyncManager } from './src/bot/gitSync';
 import { sanitizeGroupBinding, sanitizeModEntry } from './src/bot/configLoader';
+import { ModerationRuntime, ModerationStore } from './src/bot/moderationRuntime';
+import { CommunityRuntime } from './src/bot/communityRuntime';
+import { buildPlayerReply, modLinks, wikiLineForInternal } from './src/bot/community';
+import { searchWiki, stripQuestionWords } from './src/bot/wiki';
+import { describeLocKey, explainEvent } from './src/bot/scriptExplain';
 import {
   BotConfig,
   BugStatus,
@@ -215,6 +221,9 @@ interface ProcessMessageOptions {
   bypassCooldown?: boolean;
   useAiOverride?: boolean;
 }
+
+// Set in startServer once the OneBot client exists; null in tests and before startup.
+let community: CommunityRuntime | null = null;
 
 async function processIncomingGroupMessage(opts: ProcessMessageOptions): Promise<{
   playerMessage: SimulatedMessage;
@@ -402,8 +411,11 @@ async function processIncomingGroupMessage(opts: ProcessMessageOptions): Promise
       if (targetBug.workaround) {
         replyLines.push(`临时说明：${targetBug.workaround}`);
       }
-      if (targetBug.suspectedFiles.length > 0) {
+      if (groupRole === 'internal' && targetBug.suspectedFiles.length > 0) {
         replyLines.push(`线索文件：${targetBug.suspectedFiles.join(' / ')}`);
+      }
+      if (targetBug.githubIssueUrl) {
+        replyLines.push(`GitHub：${targetBug.githubIssueUrl}`);
       }
 
       const sanitized = sanitizeReplyForGroupRole(replyLines.join('\n'), groupRole);
@@ -501,15 +513,31 @@ async function processIncomingGroupMessage(opts: ProcessMessageOptions): Promise
     state.bugs = [newTicket, ...state.bugs];
     saveState(state);
 
+    let issueError: string | undefined;
+    if (community?.issuesEnabledFor(targetMod.id)) {
+      try {
+        const url = await community.createIssue(newTicket, targetMod);
+        if (url) {
+          newTicket.githubIssueUrl = url;
+          saveState(state);
+        }
+      } catch (err) {
+        issueError = err instanceof Error ? err.message : String(err);
+      }
+    }
+
+    const severityLabel =
+      newTicket.severity === 'critical' ? '严重崩溃' : newTicket.severity === 'high' ? '高优报错' : '一般异常';
     const replyParts = [
-      `[${targetMod.name}] 已收录新工单 ${newTicket.id}（级别：${
-        newTicket.severity === 'critical'
-          ? '严重崩溃'
-          : newTicket.severity === 'high'
-          ? '高优报错'
-          : '一般异常'
-      }），已落盘至 data/bugs/${targetMod.id}/open/${newTicket.id}.md。`,
+      groupRole === 'public'
+        ? `[${targetMod.name}] 收到！已记为工单 ${newTicket.id}（${severityLabel}），作者会尽快处理。`
+        : `[${targetMod.name}] 已收录新工单 ${newTicket.id}（级别：${severityLabel}），已落盘至 data/bugs/${targetMod.id}/open/${newTicket.id}.md。`,
     ];
+    if (newTicket.githubIssueUrl) {
+      replyParts.push(`GitHub：${newTicket.githubIssueUrl}`);
+    } else if (issueError && groupRole === 'internal') {
+      replyParts.push(`同步 GitHub Issue 失败：${issueError}`);
+    }
     if (parsedLog && parsedLog.actionableEntries.length > 0) {
       replyParts.push(parsedLog.summary);
     }
@@ -552,18 +580,36 @@ async function processIncomingGroupMessage(opts: ProcessMessageOptions): Promise
   // --- QA Pipeline (strictly scoped to bound mods of this group) ---
   const scopedDocs = state.docs.filter((d) => scopedModIds.includes(d.modId));
   const modMap = new Map(scopedMods.map((m) => [m.id, m]));
-  const hits = searchModKnowledge(gate.strippedQuery || opts.text, scopedDocs, 5, modMap);
+  const query = gate.strippedQuery || opts.text;
+  // Question filler ("会发生什么") matches unrelated sentences; search game text on the topic words.
+  const core = stripQuestionWords(query) || query;
+  const hits = searchModKnowledge(core, scopedDocs, 5, modMap);
+  const wikiHits = community ? searchWiki(query, community.wikiSections(scopedModIds), 3) : [];
 
-  let replyText = buildDeterministicQaReply(
-    gate.strippedQuery || opts.text,
-    hits,
-    scopeLabel,
-    groupRole
-  );
+  // Players get wiki prose and in-game names; script source and file paths stay in internal groups.
+  let replyText =
+    groupRole === 'public'
+      ? buildPlayerReply(
+          query,
+          wikiHits,
+          hits,
+          modLinks(scopedMods, community?.wikiModIds() ?? new Set()),
+          (hit) => {
+            const lang = /simp_chinese/.test(hit.filePath) || /[\u4e00-\u9fff]/.test(query) ? 'simp_chinese' : 'english';
+            const loc = buildLocLookup(scopedDocs.filter((d) => d.modId === hit.modId), lang);
+            const s = hit.relatedScript;
+            const fromEvent = s?.kind === 'event' ? explainEvent(s.id, s.code, hit.matchedKey ?? '', loc) : null;
+            return fromEvent ?? describeLocKey(hit.matchedKey ?? '', loc);
+          },
+          core
+        )
+      : [wikiLineForInternal(wikiHits), buildDeterministicQaReply(query, hits, scopeLabel, groupRole)]
+          .filter(Boolean)
+          .join('\n');
   let usedAi = false;
   let aiError: string | undefined;
 
-  if (effectiveConfig.useAiSynthesis && hits.length > 0) {
+  if (effectiveConfig.useAiSynthesis && (hits.length > 0 || wikiHits.length > 0)) {
     if (!getGeminiClient()) {
       // Clean degradation without error spam when no API key is configured
       usedAi = false;
@@ -583,11 +629,14 @@ async function processIncomingGroupMessage(opts: ProcessMessageOptions): Promise
             return `[片段 ${idx + 1}] 模组：${h.modName}（${h.game.toUpperCase()}） 来源：${h.filePath}${h.line ? `:${h.line}` : ''}\n${h.snippet}${scriptPart}${gfxPart}`;
           })
           .join('\n\n');
+        const wikiContext = wikiHits
+          .map((h, idx) => `[Wiki ${idx + 1}] ${h.section.pageTitle} › ${h.section.heading}（${h.section.url}）\n${h.section.lines.slice(0, 20).join('\n')}`)
+          .join('\n\n');
 
         try {
           replyText = await synthesizeQaWithGemini(
             gate.strippedQuery || opts.text,
-            contextSnippets,
+            [wikiContext, contextSnippets].filter(Boolean).join('\n\n'),
             scopeLabel,
             groupRole,
             state.config
@@ -661,7 +710,22 @@ async function startServer() {
       return result.botMessage?.text || null;
     }
   );
+  const moderationStore = new ModerationStore();
+  moderationStore.load();
+  const moderation = new ModerationRuntime(onebot, moderationStore, () => state.config.botSelfQq);
+  community = new CommunityRuntime(onebot, {
+    config: () => state.config,
+    mods: () => state.mods,
+    groups: () => state.groups,
+  });
+  community.load();
+  const communityRef = community;
+  onebot.setModerator(
+    async (ev) => (await moderation.handleGroupMessage(ev)) || (await communityRef.handleGroupMessage(ev))
+  );
+  onebot.setNoticeHandler((notice) => communityRef.handleNotice(notice));
   onebot.start();
+  if (!process.env.K_SERVICE) communityRef.start();
 
   // Start periodic git pull --ff-only only when local (skip noisy network attempts in cloud sandbox unless triggered)
   if (!process.env.K_SERVICE) {
@@ -807,6 +871,30 @@ async function startServer() {
   });
 
   // --- Group Bindings API ---
+  // --- Group moderation API ---
+  app.get('/api/moderation', (_req, res) => {
+    moderationStore.prune(Date.now());
+    res.json({
+      configs: moderationStore.configs,
+      audit: moderationStore.state.audit.slice(-300).reverse(),
+      strikeCount: moderationStore.state.strikes.length,
+    });
+  });
+
+  app.put('/api/moderation/:groupId', (req, res) => {
+    const groupId = req.params.groupId;
+    if (!/^\d{5,12}$/.test(groupId)) {
+      res.status(400).json({ error: '群号格式不对' });
+      return;
+    }
+    if (!state.groups.some((g) => g.groupId === groupId)) {
+      res.status(400).json({ error: '只能给已绑定的群开启群管' });
+      return;
+    }
+    const cfg = moderationStore.upsertConfig(req.body || {}, groupId);
+    res.json({ config: cfg, configs: moderationStore.configs });
+  });
+
   app.post('/api/groups', (req, res) => {
     try {
       const binding = sanitizeGroupBinding(req.body || {});

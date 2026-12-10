@@ -8,10 +8,13 @@ export interface OneBotGroupMessageEvent {
   message_type: 'group';
   group_id: number;
   user_id: number;
+  message_id?: number | string;
   raw_message: string;
   sender?: {
     nickname?: string;
     card?: string;
+    /** 'owner' | 'admin' | 'member' as reported by the OneBot implementation. */
+    role?: string;
   };
   downloadedLogText?: string;
   downloadedFileName?: string;
@@ -99,6 +102,9 @@ export class OneBotClient {
   private stopped = false;
   private pendingRpc = new Map<string, PendingRpc>();
   private handler: GroupMessageHandler;
+  /** Runs before the Q&A handler; returning true means moderation consumed the message. */
+  private moderator: ((ev: OneBotGroupMessageEvent) => Promise<boolean>) | null = null;
+  private noticeHandler: ((notice: Record<string, any>) => void) | null = null;
   private configGetter: () => BotConfig;
   private groupsGetter: () => GroupBinding[];
 
@@ -164,6 +170,15 @@ export class OneBotClient {
     }
     this.status.connected = false;
     this.status.nextReconnectMs = null;
+  }
+
+  public setModerator(fn: (ev: OneBotGroupMessageEvent) => Promise<boolean>): void {
+    this.moderator = fn;
+  }
+
+  /** Receives every notice event except group_upload (handled here); used for join welcomes. */
+  public setNoticeHandler(fn: (notice: Record<string, any>) => void): void {
+    this.noticeHandler = fn;
   }
 
   public callAction(action: string, params: Record<string, unknown>, timeoutMs = 10_000): Promise<any> {
@@ -362,6 +377,15 @@ export class OneBotClient {
           return;
         }
 
+        if (payload?.post_type === 'notice' && this.noticeHandler) {
+          try {
+            this.noticeHandler(payload);
+          } catch (err) {
+            this.status.lastError = `notice: ${err instanceof Error ? err.message : String(err)}`;
+          }
+          return;
+        }
+
         // Handle standard group message events (including inline CQ:file)
         if (payload?.post_type === 'message' && payload?.message_type === 'group') {
           if (!isBoundGroup(boundGroups, payload.group_id)) {
@@ -369,6 +393,14 @@ export class OneBotClient {
           }
 
           const msgEvent = payload as OneBotGroupMessageEvent;
+          if (this.moderator) {
+            try {
+              if (await this.moderator(msgEvent)) return;
+            } catch (err) {
+              // A moderation failure must not silence the Q&A bot.
+              this.status.lastError = `moderation: ${err instanceof Error ? err.message : String(err)}`;
+            }
+          }
           const cqFileMatch = String(msgEvent.raw_message || '').match(
             /\[CQ:file,[^\]]*file_id=([^,\]]+)[^\]]*\]/i
           );

@@ -9,6 +9,8 @@ coverage/
 data/repos/
 config/mods.json
 config/groups.json
+config/moderation.json
+config/community.json
 data/
 .aistudio/
 local/

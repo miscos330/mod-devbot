@@ -9,6 +9,7 @@ import {
   Download,
   Menu,
   X,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   BotConfig,
@@ -28,8 +29,9 @@ import { GroupBindingsView } from './components/GroupBindingsView';
 import { BugTrackerView } from './components/BugTrackerView';
 import { KnowledgeIndexView } from './components/KnowledgeIndexView';
 import { DeployConfigView } from './components/DeployConfigView';
+import { ModerationView } from './components/ModerationView';
 
-type ActiveTab = 'sandbox' | 'mods' | 'groups' | 'bugs' | 'knowledge' | 'deploy';
+type ActiveTab = 'sandbox' | 'mods' | 'groups' | 'moderation' | 'bugs' | 'knowledge' | 'deploy';
 
 interface AppStatePayload {
   config: BotConfig;
@@ -55,6 +57,7 @@ const NAV_ITEMS: {
   { id: 'sandbox', label: 'QQ 群联调沙盒', icon: MessageSquare },
   { id: 'mods', label: '模组注册表', icon: Layers },
   { id: 'groups', label: '群绑定', icon: Users },
+  { id: 'moderation', label: '群管', icon: ShieldAlert },
   { id: 'bugs', label: 'BUG 工单库', icon: Bug },
   { id: 'knowledge', label: 'MOD 知识索引', icon: BookOpen },
   { id: 'deploy', label: '本地部署与隔离', icon: Server },
@@ -317,6 +320,8 @@ export default function App() {
                   }}
                 />
               )}
+
+              {activeTab === 'moderation' && <ModerationView groups={data.groups} />}
 
               {activeTab === 'bugs' && (
                 <BugTrackerView

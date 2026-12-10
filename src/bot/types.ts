@@ -155,6 +155,8 @@ export interface BugTicket {
   suspectedFiles: string[];
   logExcerpt?: string;
   screenshotSummary?: string;
+  /** Public GitHub issue opened for this ticket, when issue sync is enabled. */
+  githubIssueUrl?: string;
   reporterQq: string;
   reporterName: string;
   createdAt: string;
