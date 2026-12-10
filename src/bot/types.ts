@@ -73,6 +73,11 @@ export interface ModDocument {
   updatedAt: string;
 }
 
+/** A document without its text, for listing; fetch the text from /api/docs/content. */
+export interface ModDocSummary extends Omit<ModDocument, 'content'> {
+  lineCount: number;
+}
+
 export interface LocalizationEntry {
   key: string;
   text: string;

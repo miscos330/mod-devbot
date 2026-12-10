@@ -6,6 +6,7 @@ import {
   KnowledgeHit,
   LocalizationEntry,
   ModDocKind,
+  ModDocSummary,
   ModDocument,
   ModEntry,
   ModIndexStats,
@@ -15,6 +16,26 @@ import { matchesGlobs } from './configLoader';
 import { tokenizeQuery } from './textUtils';
 
 export { tokenizeQuery };
+
+// Documents are replaced, never edited in place, so a summary stays valid for its object.
+const summaryCache = new WeakMap<ModDocument, ModDocSummary>();
+
+/** A document's listing fields without its text (the full set of texts runs to hundreds of MB). */
+export function docSummary(doc: ModDocument): ModDocSummary {
+  let summary = summaryCache.get(doc);
+  if (!summary) {
+    const { content, ...rest } = doc;
+    let lineCount = 1;
+    for (let i = content.indexOf('\n'); i !== -1; i = content.indexOf('\n', i + 1)) lineCount++;
+    summary = { ...rest, lineCount };
+    summaryCache.set(doc, summary);
+  }
+  return summary;
+}
+
+export function docSummaries(docs: ModDocument[]): ModDocSummary[] {
+  return docs.map(docSummary);
+}
 
 export const MAX_SINGLE_FILE_BYTES = 2 * 1024 * 1024; // 2MB
 

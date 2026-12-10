@@ -1,9 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { FileCode2, Plus, Search, Wrench, X } from 'lucide-react';
 import {
   GameType,
   KnowledgeHit,
   ModDocKind,
+  ModDocSummary,
   ModDocument,
   ModEntry,
   ModIndexStats,
@@ -11,9 +12,9 @@ import {
 } from '../bot/types';
 
 interface KnowledgeIndexViewProps {
-  docs: ModDocument[];
+  docs: ModDocSummary[];
   mods: ModEntry[];
-  onDocsUpdated: (docs: ModDocument[], modStats?: Record<string, ModIndexStats>) => void;
+  onDocsUpdated: (docs: ModDocSummary[], modStats?: Record<string, ModIndexStats>) => void;
 }
 
 const KIND_LABELS: Record<ModDocKind, string> = {
@@ -73,6 +74,32 @@ export const KnowledgeIndexView: React.FC<KnowledgeIndexViewProps> = ({
   const visibleDocs = modFilter === 'all' ? docs : docs.filter((d) => d.modId === modFilter);
   const selectedDoc =
     visibleDocs.find((d) => d.id === selectedDocId) || visibleDocs[0] || null;
+
+  // The list carries no file text; load it when a file is shown.
+  const [docText, setDocText] = useState<{ id: string; content: string } | null>(null);
+  const [docTextError, setDocTextError] = useState<string | null>(null);
+  const selectedId = selectedDoc?.id ?? '';
+  useEffect(() => {
+    if (!selectedId) return;
+    let cancelled = false;
+    setDocTextError(null);
+    fetch(`/api/docs/content?id=${encodeURIComponent(selectedId)}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+        return data.doc as ModDocument;
+      })
+      .then((doc) => {
+        if (!cancelled) setDocText({ id: doc.id, content: doc.content });
+      })
+      .catch((err) => {
+        if (!cancelled) setDocTextError(err instanceof Error ? err.message : '读取失败');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId]);
+  const selectedContent = docText && docText.id === selectedId ? docText.content : null;
 
   const runSearch = async (e?: React.FormEvent) => {
     e?.preventDefault();
@@ -575,11 +602,11 @@ export const KnowledgeIndexView: React.FC<KnowledgeIndexViewProps> = ({
                       </p>
                     </div>
                     <span className="text-xs text-slate-500 font-mono tabular-nums">
-                      {selectedDoc.game.toUpperCase()} · {selectedDoc.content.split('\n').length} 行
+                      {selectedDoc.game.toUpperCase()} · {selectedDoc.lineCount} 行
                     </span>
                   </div>
                   <pre className="bg-slate-50 border border-slate-200 rounded-lg p-4 text-xs font-mono text-slate-800 leading-relaxed overflow-x-auto max-h-[460px] whitespace-pre-wrap">
-                    {selectedDoc.content}
+                    {selectedContent ?? (docTextError ? `读取失败：${docTextError}` : '加载中…')}
                   </pre>
                 </>
               ) : (

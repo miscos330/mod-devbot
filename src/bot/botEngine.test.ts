@@ -5,6 +5,8 @@ import os from 'os';
 import path from 'path';
 import {
   SEED_MOD_DOCUMENTS,
+  docSummaries,
+  docSummary,
   buildDeterministicQaReply,
   parseHoi4GfxSprites,
   parseLocalizationYml,
@@ -359,4 +361,23 @@ test('search ranks a name entry above long prose on equal score and returns one 
   assert.match(reply, /脚本「ger_goring_plan」/);
   assert.match(reply, /其他相关/);
   assert.match(reply, /ger_aeg_power（common\/national_focus\/t\.txt:\d+）/);
+});
+
+test('document summaries drop the text, count lines, and are reused for the same document', () => {
+  const doc = {
+    id: 'm::a.txt',
+    modId: 'm',
+    game: 'eu5' as const,
+    path: 'a.txt',
+    kind: 'script' as const,
+    title: 'a.txt',
+    content: 'one\ntwo\nthree',
+    updatedAt: '2026-12-11T00:00:00Z',
+  };
+  const s = docSummary(doc);
+  assert.equal(s.lineCount, 3);
+  assert.equal('content' in s, false);
+  assert.equal(s.path, 'a.txt');
+  assert.equal(docSummaries([doc])[0], s);
+  assert.equal(docSummary({ ...doc, content: '' }).lineCount, 1);
 });

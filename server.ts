@@ -14,6 +14,8 @@ import {
   sanitizeReplyForGroupRole,
   searchModKnowledge,
   buildLocLookup,
+  docSummaries,
+  docSummary,
 } from './src/bot/modIndex';
 import { parseErrorLog } from './src/bot/errorLogParser';
 import {
@@ -746,7 +748,7 @@ async function startServer() {
       groups: state.groups,
       modStats: state.modStats,
       gitStatuses: gitSyncManager.getAllStatuses(),
-      docs: state.docs,
+      docs: docSummaries(state.docs),
       bugs: state.bugs,
       messages: state.messages,
       onebot: onebot.getStatus(),
@@ -777,7 +779,7 @@ async function startServer() {
         mods: state.mods,
         modStats: state.modStats,
         gitStatuses: gitSyncManager.getAllStatuses(),
-        docs: state.docs,
+        docs: docSummaries(state.docs),
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '新增模组失败' });
@@ -804,7 +806,7 @@ async function startServer() {
         mods: state.mods,
         modStats: state.modStats,
         gitStatuses: gitSyncManager.getAllStatuses(),
-        docs: state.docs,
+        docs: docSummaries(state.docs),
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : '更新模组失败' });
@@ -830,7 +832,7 @@ async function startServer() {
       mods: state.mods,
       groups: state.groups,
       modStats: state.modStats,
-      docs: state.docs,
+      docs: docSummaries(state.docs),
     });
   });
 
@@ -849,7 +851,7 @@ async function startServer() {
       syncStatus,
       gitStatuses: gitSyncManager.getAllStatuses(),
       modStats: state.modStats,
-      docs: state.docs,
+      docs: docSummaries(state.docs),
     });
   });
 
@@ -866,7 +868,7 @@ async function startServer() {
     res.json({
       stats: rebuilt.stats,
       modStats: state.modStats,
-      docs: state.docs,
+      docs: docSummaries(state.docs),
     });
   });
 
@@ -1110,6 +1112,16 @@ async function startServer() {
   });
 
   // --- Knowledge Index & Log Cleaner API ---
+  app.get('/api/docs/content', (req, res) => {
+    const id = typeof req.query.id === 'string' ? req.query.id : '';
+    const doc = state.docs.find((d) => d.id === id);
+    if (!doc) {
+      res.status(404).json({ error: '找不到这个文件。' });
+      return;
+    }
+    res.json({ doc });
+  });
+
   app.get('/api/docs/search', (req, res) => {
     const q = String(req.query.q || '').trim();
     const modId = String(req.query.modId || '').trim();
@@ -1163,7 +1175,7 @@ async function startServer() {
     const rebuilt = rebuildSingleModIndex(mod, state.config.maxIndexedFiles, manualDocs);
     state.modStats[mod.id] = rebuilt.stats;
     saveState(state);
-    res.status(201).json({ doc, docs: state.docs, modStats: state.modStats });
+    res.status(201).json({ doc: docSummary(doc), docs: docSummaries(state.docs), modStats: state.modStats });
   });
 
   app.post('/api/logs/parse', (req, res) => {

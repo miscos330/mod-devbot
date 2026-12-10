@@ -15,7 +15,7 @@ import {
   BotConfig,
   BugTicket,
   GroupBinding,
-  ModDocument,
+  ModDocSummary,
   ModEntry,
   ModGitSyncStatus,
   ModIndexStats,
@@ -39,7 +39,7 @@ interface AppStatePayload {
   groups: GroupBinding[];
   modStats: Record<string, ModIndexStats>;
   gitStatuses: Record<string, ModGitSyncStatus>;
-  docs: ModDocument[];
+  docs: ModDocSummary[];
   bugs: BugTicket[];
   messages: SimulatedMessage[];
   onebot: OneBotConnectionStatus;
