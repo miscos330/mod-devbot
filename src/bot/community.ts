@@ -257,6 +257,12 @@ function locText(hit: KnowledgeHit): string {
   return cleanLocText(i >= 0 ? hit.title.slice(i + 3) : hit.title);
 }
 
+/** "事件「闯王李自成」…" → a pointer the player can follow with /查. */
+function eventFollowUp(explanation: string): string | null {
+  const m = /事件「([^」]+)」/.exec(explanation);
+  return m ? `游戏里还有相关事件「${m[1]}」，发 /查 ${m[1]} 看它的选项和效果` : null;
+}
+
 /** True when the in-game name of `hit` is what the player asked about, not a passing word match. */
 function namesTheQuery(hit: KnowledgeHit, core: string): boolean {
   // Compare without spaces, punctuation and "的", which the query side has already lost.
@@ -279,11 +285,19 @@ export function buildPlayerReply(
   const wikiHome = links.find((l) => l.hasWiki);
 
   // "打开约柜会发生什么": the player names an event or option; read its script and answer.
+  // When the wiki has a table row for the name (a ruler in a bookmark table), that row is the
+  // answer and the event is offered as a follow-up.
+  const wikiEntry = wikiHits[0]?.entry === true;
+  let eventNote: string | null = null;
   if (explain) {
     for (const h of hits) {
       if (h.sourceType !== 'localization' || !namesTheQuery(h, core)) continue;
       const text = explain(h);
       if (!text) continue;
+      if (wikiEntry) {
+        eventNote = eventFollowUp(text);
+        break;
+      }
       const lines = [text];
       if (wikiHits.length > 0) lines.push(`相关攻略：${wikiHits[0].section.url}`);
       return lines.join('\n');
@@ -295,6 +309,7 @@ export function buildPlayerReply(
     const s = top.section;
     const where = s.heading === s.pageTitle ? s.pageTitle : `${s.pageTitle} › ${s.heading}`;
     const lines = [`【${where}】`, ...top.excerpt.map((l) => clip(l, 160)), `详细：${s.url}`];
+    if (eventNote) lines.push(eventNote);
     const more = wikiHits.slice(1).map((h) => h.section.pageTitle);
     if (more.length > 0) lines.push(`还可以看：${more.join('、')}（/wiki 关键词 继续查）`);
     return lines.join('\n');

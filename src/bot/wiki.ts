@@ -25,6 +25,8 @@ export interface WikiHit {
   excerpt: string[];
   /** Weight of query words found in this section's heading but not in its page title. */
   sectionBonus?: number;
+  /** A table row in this section is the entry for a query name ("关宁军 | 关宁总兵·吴三桂 | …"). */
+  entry?: boolean;
 }
 
 /** "miscos330/OEBYZ-Phoenix" or a github.com URL -> "owner/name"; null for anything else. */
@@ -226,11 +228,15 @@ const CHANGELOG_FACTOR = 0.6;
 function entryWeight(phrase: string, lines: string[]): number {
   const hits = lines.filter((l) => l.toLowerCase().includes(phrase));
   if (hits.length === 0) return 0;
+  return 1 + (inShortCell(phrase, hits) ? 1 : 0) + 0.25 * Math.min(3, hits.length - 1);
+}
+
+/** The phrase fills a short cell of a table row: the row is about it, not a sentence mentioning it. */
+function inShortCell(phrase: string, lines: string[]): boolean {
   const cellMax = Math.max(12, phrase.length * 2 + 4);
-  const inShortCell = hits.some((l) =>
-    l.includes(' | ') && l.split(' | ').some((c) => c.length <= cellMax && c.toLowerCase().includes(phrase))
+  return lines.some(
+    (l) => l.includes(' | ') && l.split(' | ').some((c) => c.length <= cellMax && c.toLowerCase().includes(phrase))
   );
-  return 1 + (inShortCell ? 1 : 0) + 0.25 * Math.min(3, hits.length - 1);
 }
 
 // Body matches stop adding up past this, so one long section cannot win on volume alone.
@@ -324,8 +330,11 @@ export function rankWikiSections(query: string, sections: WikiSection[]): WikiHi
     let body = sum(bodyMatched);
     // A phrase already in the title or headings has located the section; repeating it in the
     // body says nothing more about which section is the entry for it.
+    let entry = false;
     for (const p of phrases) {
-      if (!title.includes(p) && !heading.includes(p) && !parent.includes(p)) body += entryWeight(p, section.lines) * weight(p);
+      if (title.includes(p) || heading.includes(p) || parent.includes(p)) continue;
+      body += entryWeight(p, section.lines) * weight(p);
+      entry ||= inShortCell(p, section.lines);
     }
     if (CHANGELOG_PAGE.test(section.page)) body *= CHANGELOG_FACTOR;
     const raw = 3 * sum(headMatched) + 3 * sum(parentOnly) + Math.min(BODY_CAP, body);
@@ -334,6 +343,7 @@ export function rankWikiSections(query: string, sections: WikiSection[]): WikiHi
       score: Math.round(raw * 10) / 10,
       excerpt: pickExcerpt(section.lines, lineScores),
       sectionBonus: sum(ownHead),
+      ...(entry ? { entry } : {}),
     });
   }
 

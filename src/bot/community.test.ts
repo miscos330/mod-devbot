@@ -506,3 +506,30 @@ test('a name answers with the table that lists it, not with pages that mention i
   // A word that names the page still answers with that page.
   assert.equal(searchWiki('军区', s)[0].section.page, '东罗马玩法');
 });
+
+test('a wiki table row for the name answers first; the matching event becomes a pointer', () => {
+  const links = modLinks([MOD], new Set([MOD.id]));
+  const s = parseWikiPage(
+    '## 1644：甲申鼎革\n\n### 东亚与中原\n\n| 国家 | 开局君主 | 开局看点 |\n| 大顺政权（CSH） | 大顺闯王·李自成 | 闯王定都西安。 |',
+    '近世开局',
+    MOD.id,
+    SLUG
+  );
+  const wikiHits = searchWiki('李自成', s);
+  assert.equal(wikiHits[0].entry, true);
+  const eventHit: KnowledgeHit = {
+    modId: MOD.id, modName: MOD.name, game: 'eu5', sourceType: 'localization', filePath: 'x.yml', line: 1,
+    title: 'oe_li_zicheng.1.t → 闯王李自成', snippet: '', score: 9, matchedKey: 'oe_li_zicheng.1.t',
+  };
+  const explain = () => '事件「闯王李自成」\n李自成打出均田免赋旗号。\n选项：…';
+  const reply = buildPlayerReply('李自成', wikiHits, [eventHit], links, explain, '李自成');
+  assert.match(reply, /^【近世开局 › 东亚与中原】/);
+  assert.match(reply, /大顺闯王·李自成/);
+  assert.match(reply, /游戏里还有相关事件「闯王李自成」，发 \/查 闯王李自成/);
+
+  // Without an entry row the event explanation still answers.
+  const prose = parseWikiPage('## 甲申\n\n李自成兵临北京，清军在山海关外待机。', '剧本与纪元', MOD.id, SLUG);
+  const proseHits = searchWiki('李自成', prose);
+  assert.notEqual(proseHits[0]?.entry, true);
+  assert.match(buildPlayerReply('李自成', proseHits, [eventHit], links, explain, '李自成'), /^事件「闯王李自成」/);
+});
