@@ -326,3 +326,37 @@ test('.env overrides persisted demo config for self QQ and index limits', () => 
   assert.equal(applyEnvOverrides(base, { BOT_SELF_QQ: 'abc' }).botSelfQq, '10086001');
   assert.equal(applyEnvOverrides(base, {}).maxIndexedFiles, 500);
 });
+test('search ranks a name entry above long prose on equal score and returns one hit per script', () => {
+  const now = '2026-12-10';
+  const loc = `l_simp_chinese:
+ ger_aeg_power:0 "AEG 电网整编"
+ ger_aeg_power_desc:0 "帝国工业扩张已逼近电网容量的极限，沙赫特与戈林围绕四年计划军备路线的决战也随之摊牌。"
+ ger_goring_plan:0 "戈林四年计划全权统制"
+ ger_goring_plan_desc:0 "将原料配给与外汇管制全权交予戈林的四年计划。"
+`;
+  const focus = `focus_tree = {
+  id = ger_test_tree
+  focus = {
+    id = ger_aeg_power
+    icon = GFX_ger_aeg
+  }
+  focus = {
+    id = ger_goring_plan
+    icon = GFX_ger_goring
+  }
+}`;
+  const docs = [
+    { id: 'l', modId: 'm', game: 'hoi4' as const, path: 'localisation/simp_chinese/t_l_simp_chinese.yml', kind: 'localization' as const, title: 'loc', content: loc, updatedAt: now },
+    { id: 'f', modId: 'm', game: 'hoi4' as const, path: 'common/national_focus/t.txt', kind: 'script' as const, title: 'focus', content: focus, updatedAt: now },
+  ];
+
+  const hits = searchModKnowledge('戈林 四年计划', docs, 5);
+  assert.equal(hits[0].matchedKey, 'ger_goring_plan', 'name entry must outrank prose that merely mentions the words');
+  const scriptIds = hits.map((h) => h.relatedScript?.id).filter(Boolean);
+  assert.equal(new Set(scriptIds).size, scriptIds.length, 'each script appears at most once');
+
+  const reply = buildDeterministicQaReply('戈林 四年计划', hits, 'T', 'internal');
+  assert.match(reply, /脚本「ger_goring_plan」/);
+  assert.match(reply, /其他相关/);
+  assert.match(reply, /ger_aeg_power（common\/national_focus\/t\.txt:\d+）/);
+});

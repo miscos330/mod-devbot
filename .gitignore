@@ -11,3 +11,4 @@ config/mods.json
 config/groups.json
 data/
 .aistudio/
+local/

@@ -1057,7 +1057,11 @@ export function searchModKnowledge(
     }
     hits.push({
       ...hit,
-      score: hit.score + (relatedScript ? 3 : 0) + (relatedGfx ? 2 : 0),
+      score:
+        hit.score +
+        (relatedScript ? 3 : 0) +
+        (relatedGfx ? 2 : 0) +
+        (isNameLocKey(key) ? NAME_KEY_BONUS : 0),
       relatedScript,
       relatedGfx,
     });
@@ -1072,9 +1076,50 @@ export function searchModKnowledge(
     }
   }
 
-  return Array.from(seen.values())
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+  return pickOnePerScript(Array.from(seen.values()).sort(compareHits), limit);
+}
+
+// A name entry ("戈林四年计划全权统制") is what players search for; the matching
+// _desc / _tt entries are long prose that contains the same words by accident
+// as often as on purpose, so on equal token score the name must win.
+const NAME_KEY_BONUS = 2;
+
+export function isNameLocKey(key: string): boolean {
+  return !/(?:_desc|_tt|_tooltip|_tooltip_\w+|\.desc|\.tt|\.tooltip)$/i.test(key);
+}
+
+function hitText(hit: KnowledgeHit): string {
+  const arrow = hit.title.indexOf(' → ');
+  return arrow >= 0 ? hit.title.slice(arrow + 3) : hit.snippet;
+}
+
+// Equal scores are common because n-gram tokens saturate: every text that
+// contains the whole query scores the same. The shorter text is the more
+// specific match, and the key keeps the order stable across runs.
+export function compareHits(a: KnowledgeHit, b: KnowledgeHit): number {
+  return (
+    b.score - a.score ||
+    hitText(a).length - hitText(b).length ||
+    (a.matchedKey || a.title).localeCompare(b.matchedKey || b.title)
+  );
+}
+
+// Name, description and tooltip of one focus/event resolve to the same script;
+// they are one answer, so only the best-ranked of them takes a result slot.
+export function pickOnePerScript(ranked: KnowledgeHit[], limit: number): KnowledgeHit[] {
+  const out: KnowledgeHit[] = [];
+  const usedScripts = new Set<string>();
+  for (const hit of ranked) {
+    const s = hit.relatedScript;
+    if (s) {
+      const sid = `${hit.modId}::${s.filePath}::${s.id}`;
+      if (usedScripts.has(sid)) continue;
+      usedScripts.add(sid);
+    }
+    out.push(hit);
+    if (out.length >= limit) break;
+  }
+  return out;
 }
 
 export function redactAbsolutePaths(text: string): string {
@@ -1182,7 +1227,8 @@ export function buildDeterministicQaReply(
 
   const top = hits[0];
   const lines: string[] = [];
-  const maxScriptLines = role === 'public' ? 18 : 30;
+  // A QQ message past ~25 lines folds behind "展开"; keep the answer above the fold.
+  const maxScriptLines = role === 'public' ? 12 : 15;
 
   if ((top.sourceType === 'localization' || top.sourceType === 'tsv') && top.relatedScript) {
     lines.push(
@@ -1215,12 +1261,29 @@ export function buildDeterministicQaReply(
     lines.push(body);
   }
 
-  if (hits.length > 1) {
-    const refs = hits
-      .slice(0, 3)
-      .map((h) => `[${h.modName}] ${h.filePath}${h.line ? `:${h.line}` : ''}`);
-    lines.push(`\n参考来源：${Array.from(new Set(refs)).join(' / ')}`);
+  if (top.sourceType === 'localization' || top.sourceType === 'tsv') {
+    lines.push(`来源：${top.filePath}${top.line ? `:${top.line}` : ''}`);
+  }
+
+  const others = hits.slice(1, 4);
+  if (others.length > 0) {
+    lines.push('\n其他相关（换个关键词可直接查）：');
+    for (const h of others) lines.push(`• ${describeAlternative(h)}`);
   }
 
   return sanitizeReplyForGroupRole(lines.join('\n'), role).text;
+}
+
+function describeAlternative(hit: KnowledgeHit): string {
+  const id = hit.relatedScript?.id || hit.matchedKey || hit.title;
+  const where = hit.relatedScript
+    ? `${hit.relatedScript.filePath}:${hit.relatedScript.startLine}`
+    : `${hit.filePath}${hit.line ? `:${hit.line}` : ''}`;
+  // Strip Paradox colour codes (§Y…§!) and escaped newlines so the label reads as plain text.
+  const text =
+    hit.sourceType === 'localization' || hit.sourceType === 'tsv'
+      ? hitText(hit).replace(/§[A-Za-z!]/g, '').replace(/\\n|\s+/g, ' ').trim()
+      : '';
+  const label = text.length > 24 ? `${text.slice(0, 24)}…` : text;
+  return `${label ? `${label} — ` : ''}${id}（${where}）`;
 }
