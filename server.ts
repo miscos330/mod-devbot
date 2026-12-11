@@ -589,8 +589,10 @@ async function processIncomingGroupMessage(opts: ProcessMessageOptions): Promise
   const wikiHits = community ? searchWiki(query, community.wikiSections(scopedModIds), 3) : [];
 
   // Players get wiki prose and in-game names; script source and file paths stay in internal groups.
-  let replyText =
-    groupRole === 'public'
+  const nothingIndexed = scopedDocs.length === 0 && !community?.wikiSections(scopedModIds).length;
+  let replyText = nothingIndexed
+    ? '本群暂未开放资料查询。报 BUG 请发 #bug 加一句话描述（版本、时代、势力、做了什么）。'
+    : groupRole === 'public'
       ? buildPlayerReply(
           query,
           wikiHits,
@@ -719,6 +721,7 @@ async function startServer() {
     config: () => state.config,
     mods: () => state.mods,
     groups: () => state.groups,
+    searchableModIds: () => new Set(state.docs.map((d) => d.modId)),
   });
   community.load();
   const communityRef = community;

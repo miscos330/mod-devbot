@@ -31,6 +31,8 @@ export interface CommunityDeps {
   config: () => BotConfig;
   mods: () => ModEntry[];
   groups: () => GroupBinding[];
+  /** Mods with indexed files; omitted means every mod counts as searchable. */
+  searchableModIds?: () => Set<string>;
 }
 
 export interface CommunityPaths {
@@ -128,6 +130,10 @@ export class CommunityRuntime {
     return modIds.flatMap((id) => this.wiki.get(id) || []);
   }
 
+  private links(mods: ModEntry[]) {
+    return modLinks(mods, this.wikiModIds(), this.deps.searchableModIds?.());
+  }
+
   wikiModIds(): Set<string> {
     return new Set([...this.wiki.entries()].filter(([, s]) => s.length > 0).map(([id]) => id));
   }
@@ -170,7 +176,7 @@ export class CommunityRuntime {
     const m = /^[\/／](帮助|help|菜单|wiki|Wiki|WIKI)(?=\s|$)\s*(.*)$/s.exec(text);
     if (!m) return false;
     const mods = this.deps.mods().filter((x) => binding.modIds.includes(x.id));
-    const links = modLinks(mods, this.wikiModIds());
+    const links = this.links(mods);
 
     if (/^(帮助|help|菜单)$/.test(m[1])) {
       const last = this.lastHelp.get(groupId) || 0;
@@ -245,7 +251,7 @@ export class CommunityRuntime {
     if (!binding) return;
     const qqs = [...new Set(pending.qqs)];
     const ats = qqs.slice(0, MAX_WELCOME_ATS).map((q) => `[CQ:at,qq=${q}]`);
-    const links = modLinks(this.deps.mods().filter((m) => binding.modIds.includes(m.id)), this.wikiModIds());
+    const links = this.links(this.deps.mods().filter((m) => binding.modIds.includes(m.id)));
     await this.send(Number(groupId), buildWelcome(this.deps.config().botName, ats, qqs.length - ats.length, links));
   }
 
@@ -273,7 +279,7 @@ export class CommunityRuntime {
     const binding = this.deps.groups().find((b) => b.groupId === groupId);
     if (!g || !binding) return null;
     const mods = this.deps.mods().filter((m) => binding.modIds.includes(m.id));
-    const links = modLinks(mods, this.wikiModIds());
+    const links = this.links(mods);
     const botName = this.deps.config().botName;
     const slot = (this.state.announce[groupId] ||= { index: 0 });
 

@@ -554,3 +554,13 @@ test('a failed wiki sync after a restart falls back to the checkout on disk', as
   await rt.syncWikis();
   assert.ok(rt.wikiSections([MOD.id]).some((s) => s.page === 'Home'));
 });
+
+test('/帮助 lists only commands that can answer in the group', async () => {
+  const { buildHelpText, modLinks } = await import('./community');
+  const tw3k = { ...MOD, id: 'song-yuan-ming', name: '宋元明风云', game: 'tw3k', source: { type: 'local', path: '/x' } } as ModEntry;
+  const bare = buildHelpText('天命史官', modLinks([tw3k], new Set(), new Set()));
+  assert.doesNotMatch(bare, /\/查|\/wiki/);
+  assert.match(bare, /#bug[\s\S]*script_log\.txt/);
+  const full = buildHelpText('天命史官', modLinks([MOD], new Set([MOD.id])));
+  assert.match(full, /\/查 关键词[\s\S]*\/wiki 关键词[\s\S]*error\.log/);
+});

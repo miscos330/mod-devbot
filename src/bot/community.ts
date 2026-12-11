@@ -97,12 +97,19 @@ export interface ModLinks {
   mod: ModEntry;
   slug: string | null;
   hasWiki: boolean;
+  /** False when nothing of this mod is indexed, so /查 has nothing to answer from. */
+  searchable: boolean;
 }
 
-export function modLinks(mods: ModEntry[], wikiModIds: Set<string>): ModLinks[] {
+export function modLinks(mods: ModEntry[], wikiModIds: Set<string>, searchableModIds?: Set<string>): ModLinks[] {
   return mods.map((mod) => {
     const slug = mod.source.type === 'git' ? githubSlug(mod.source.repo) : null;
-    return { mod, slug, hasWiki: Boolean(slug && wikiModIds.has(mod.id)) };
+    return {
+      mod,
+      slug,
+      hasWiki: Boolean(slug && wikiModIds.has(mod.id)),
+      searchable: searchableModIds ? searchableModIds.has(mod.id) : true,
+    };
   });
 }
 
@@ -116,12 +123,15 @@ const LOG_PATH: Record<GameType, string> = {
 // Texts
 
 export function buildHelpText(botName: string, links: ModLinks[]): string {
+  // Only list commands that can answer in this group: a /查 with nothing indexed just disappoints.
   const lines = [
     `【${botName} · 使用说明】`,
-    '查资料：/查 关键词（国家、事件、使命、机制名都行）',
-    '查攻略：/wiki 关键词（安装、开局、玩法、常见问题）',
+    ...(links.some((l) => l.searchable) ? ['查资料：/查 关键词（国家、事件、使命、机制名都行）'] : []),
+    ...(links.some((l) => l.hasWiki) ? ['查攻略：/wiki 关键词（安装、开局、玩法、常见问题）'] : []),
     '报 BUG：#bug 一句话描述（写上版本号、开局、做了什么）',
-    '　　　　有报错就把 error.log 直接传到群文件',
+    links.some((l) => l.mod.game !== 'tw3k')
+      ? '　　　　有报错就把 error.log 直接传到群文件'
+      : '　　　　有报错请附截图，或把 script_log.txt 传到群文件',
     '群务：引用违规消息发 /举报 原因；对处理有异议发 /申诉 内容',
   ];
   for (const l of links.filter((x) => x.slug)) {
