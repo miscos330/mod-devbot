@@ -722,6 +722,11 @@ async function startServer() {
     mods: () => state.mods,
     groups: () => state.groups,
     searchableModIds: () => new Set(state.docs.map((d) => d.modId)),
+    moderation: {
+      isModerator: (groupId, qq) => Boolean(moderationStore.configFor(groupId)?.moderatorQqs.includes(qq)),
+      adminGroupOf: (groupId) => moderationStore.configFor(groupId)?.adminGroupId || undefined,
+      wasKicked: (groupId, qq) => moderationStore.strikesOf(groupId, qq).some((s) => s.kind === 'kick'),
+    },
   });
   community.load();
   const communityRef = community;
@@ -729,6 +734,7 @@ async function startServer() {
     async (ev) => (await moderation.handleGroupMessage(ev)) || (await communityRef.handleGroupMessage(ev))
   );
   onebot.setNoticeHandler((notice) => communityRef.handleNotice(notice));
+  onebot.setRequestHandler((request) => communityRef.handleRequest(request));
   onebot.start();
   if (!process.env.K_SERVICE) communityRef.start();
 

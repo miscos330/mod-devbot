@@ -1,6 +1,8 @@
 // Player-facing text: help, scheduled announcements, release notes, welcome,
 // and the plain-language /查 reply for public groups. Pure functions only.
 
+import { JoinVerifyConfig, ScheduleEntry, sanitizeJoinVerify, sanitizeSchedules } from './ops';
+import { dayNumber, shanghaiNow } from './time';
 import { GameType, KnowledgeHit, ModEntry } from './types';
 import { WikiHit, WikiSection, clip, githubSlug, wikiHomeUrl, wikiPageUrl } from './wiki';
 
@@ -20,6 +22,14 @@ export interface CommunityGroupConfig {
   releaseBroadcast: boolean;
   /** Operator-approved rules text; the rules slot is skipped from the rotation while empty. */
   rulesText: string;
+  /** Install guide for the rotation; skipped while empty. */
+  installText: string;
+  /** @全体成员 on GitHub release and Steam Workshop update notices (quota permitting). */
+  updateAtAll: boolean;
+  /** Steam Workshop item ids whose updates are announced in this group. */
+  steamItems: string[];
+  schedules: ScheduleEntry[];
+  joinVerify: JoinVerifyConfig;
 }
 
 export interface CommunityConfig {
@@ -27,7 +37,7 @@ export interface CommunityConfig {
   issues: { enabled: boolean; modIds: string[] };
 }
 
-export const ANNOUNCE_KINDS = ['help', 'bug', 'wiki', 'rules'] as const;
+export const ANNOUNCE_KINDS = ['help', 'bug', 'wiki', 'rules', 'install'] as const;
 export type AnnounceKind = (typeof ANNOUNCE_KINDS)[number];
 
 const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
@@ -48,35 +58,20 @@ export function sanitizeCommunityConfig(raw: any, today: string): CommunityConfi
           welcome: g?.welcome !== false,
           releaseBroadcast: g?.releaseBroadcast !== false,
           rulesText: typeof g?.rulesText === 'string' ? g.rulesText.slice(0, 1500) : '',
+          installText: typeof g?.installText === 'string' ? g.installText.slice(0, 1500) : '',
+          updateAtAll: g?.updateAtAll === true,
+          steamItems: Array.isArray(g?.steamItems)
+            ? [...new Set<string>(g.steamItems.map(String).filter((id: string) => /^\d{6,12}$/.test(id)))].slice(0, 10)
+            : [],
+          schedules: sanitizeSchedules(g?.schedules, today),
+          joinVerify: sanitizeJoinVerify(g?.joinVerify),
         }))
     : [];
   const issueMods = Array.isArray(raw?.issues?.modIds) ? raw.issues.modIds.map(String) : [];
   return { groups, issues: { enabled: raw?.issues?.enabled === true, modIds: issueMods } };
 }
 
-// ---------------------------------------------------------------------------
-// Time (Asia/Shanghai regardless of the server's TZ)
-
-export function shanghaiNow(now: Date): { date: string; minutes: number } {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Shanghai',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      hourCycle: 'h23',
-    })
-      .formatToParts(now)
-      .map((p) => [p.type, p.value])
-  );
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
-}
-
-function dayNumber(date: string): number {
-  return Math.round(Date.parse(`${date}T00:00:00Z`) / 86400_000);
-}
+export { shanghaiNow } from './time';
 
 /** True when an announcement is due now and has not been sent today. */
 export function announcementDue(cfg: AnnounceConfig, now: Date, lastSentDate: string | undefined): boolean {

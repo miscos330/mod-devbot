@@ -1,0 +1,249 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { CommunityRuntime } from './communityRuntime';
+import { joinAnswerOk, parseOpsCommand, rawTextKeepLines, sanitizeSchedules, scheduleDue } from './ops';
+import { ModEntry } from './types';
+
+const TODAY = '2026-12-11'; // a Friday
+const PLAYER = '700000001';
+const ADMIN = '700000002';
+
+const MOD: ModEntry = {
+  id: 'demo-mod',
+  game: 'tw3k',
+  name: 'Demo Mod',
+  source: { type: 'local', path: '/nowhere' },
+  include: [],
+  exclude: [],
+  namespacePrefix: '',
+  faqPath: 'README.md',
+} as ModEntry;
+
+test('parseOpsCommand reads announcement, join and review commands', () => {
+  assert.deepEqual(parseOpsCommand('/公告 发 全体 今晚 8 点更新\n记得重开存档', TODAY), {
+    kind: 'announce',
+    target: undefined,
+    action: 'send',
+    atAll: true,
+    text: '今晚 8 点更新\n记得重开存档',
+  });
+  assert.deepEqual(parseOpsCommand('/公告 宋元明 定时 周日 8:00 群规提醒', TODAY), {
+    kind: 'announce',
+    target: '宋元明',
+    action: 'schedule',
+    when: { type: 'weekly', weekday: 0 },
+    time: '08:00',
+    atAll: false,
+    text: '群规提醒',
+  });
+  const every = parseOpsCommand('/公告 定时 每3天 20:00 全体 安装说明', TODAY);
+  assert.equal(every?.kind === 'announce' && every.action === 'schedule' && every.atAll, true);
+  assert.deepEqual(every?.kind === 'announce' && every.action === 'schedule' && every.when, {
+    type: 'every',
+    days: 3,
+    startDate: TODAY,
+  });
+  assert.deepEqual(parseOpsCommand('/公告 删 2', TODAY), { kind: 'announce', target: undefined, action: 'delete', id: 2 });
+  assert.equal(parseOpsCommand('/公告 定时 明天 20:00 x', TODAY)?.kind, 'invalid');
+  assert.equal(parseOpsCommand('/公告 发', TODAY)?.kind, 'invalid');
+  assert.deepEqual(parseOpsCommand('/入群 关键词 宋元明，元末 全战', TODAY), {
+    kind: 'join',
+    target: undefined,
+    action: 'keywords',
+    keywords: ['宋元明', '元末', '全战'],
+  });
+  assert.deepEqual(parseOpsCommand('/拒绝 J12 广告号', TODAY), { kind: 'review', approve: false, ref: '12', reason: '广告号' });
+  assert.equal(parseOpsCommand('/公告栏', TODAY), null);
+  assert.equal(parseOpsCommand('今晚 /公告 发 x', TODAY), null);
+});
+
+test('rawTextKeepLines keeps line breaks and drops CQ codes', () => {
+  assert.equal(rawTextKeepLines('[CQ:reply,id=5]/公告 发 第一行 \r\n第二行 &#91;重要&#93;'), '/公告 发 第一行\n第二行 [重要]');
+});
+
+test('scheduleDue honours weekday, interval and the two-hour window', () => {
+  const [weekly, every] = sanitizeSchedules(
+    [
+      { id: 1, when: { type: 'weekly', weekday: 0 }, time: '20:00', text: 'a' },
+      { id: 2, when: { type: 'every', days: 3, startDate: TODAY }, time: '20:00', text: 'b' },
+      { id: 3, when: { type: 'weekly', weekday: 9 }, time: '20:00', text: 'bad weekday' },
+    ],
+    TODAY
+  );
+  const at = (iso: string) => new Date(iso);
+  assert.equal(scheduleDue(weekly, at('2026-12-13T12:05:00Z'), undefined), true); // Sunday 20:05 CST
+  assert.equal(scheduleDue(weekly, at('2026-12-13T12:05:00Z'), '2026-12-13'), false);
+  assert.equal(scheduleDue(weekly, at('2026-12-12T12:05:00Z'), undefined), false); // Saturday
+  assert.equal(scheduleDue(weekly, at('2026-12-13T14:30:00Z'), undefined), false); // 22:30, window over
+  assert.equal(scheduleDue(every, at('2026-12-14T12:00:00Z'), undefined), true);
+  assert.equal(scheduleDue(every, at('2026-12-15T12:00:00Z'), undefined), false);
+});
+
+test('joinAnswerOk reads only the answer part of the request comment', () => {
+  assert.equal(joinAnswerOk('问题：本群讨论的模组叫什么名字？\n答案：宋元明风云', ['宋元明']), true);
+  assert.equal(joinAnswerOk('问题：本群讨论的模组叫什么名字？\n答案：不知道', ['模组']), false);
+  assert.equal(joinAnswerOk('答案：eu5 凤凰', ['EU5']), true);
+  assert.equal(joinAnswerOk('', ['x']), false);
+});
+
+// ---------------------------------------------------------------------------
+// Runtime
+
+const GROUP = '600000001';
+const ADMIN_GROUP = '600000009';
+
+class FakeBot {
+  calls: { action: string; params: Record<string, any> }[] = [];
+  atAllLeft = 10;
+  failRequest = false;
+  async callAction(action: string, params: Record<string, any>) {
+    this.calls.push({ action, params });
+    if (action === 'get_group_at_all_remain') {
+      return { data: { can_at_all: true, remain_at_all_count_for_group: 20, remain_at_all_count_for_uin: this.atAllLeft } };
+    }
+    if (action === 'get_stranger_info') return { data: { nickname: '路人甲' } };
+    if (action === 'set_group_add_request' && this.failRequest) throw new Error('expired');
+    return { status: 'ok', retcode: 0 };
+  }
+  sent(group?: string) {
+    return this.calls.filter((c) => c.action === 'send_group_msg' && (!group || String(c.params.group_id) === group)).map((c) => String(c.params.message));
+  }
+  of(action: string) {
+    return this.calls.filter((c) => c.action === action).map((c) => c.params);
+  }
+}
+
+function runtime(groupCfg: Record<string, unknown> = {}, fetchImpl?: typeof fetch, kicked: string[] = []) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'devbot-ops-'));
+  const configFile = path.join(dir, 'community.json');
+  fs.writeFileSync(configFile, JSON.stringify({ groups: [{ groupId: GROUP, announce: { enabled: false }, ...groupCfg }] }));
+  const bot = new FakeBot();
+  const rt = new CommunityRuntime(
+    bot,
+    {
+      config: () => ({ botName: '天命史官', botSelfQq: '700000099' }) as any,
+      mods: () => [MOD],
+      groups: () => [
+        { groupId: GROUP, name: '宋元明风云交流群', modIds: [MOD.id], role: 'public', aiMaxPerMin: 6 },
+        { groupId: ADMIN_GROUP, name: '机器人管理群', modIds: [MOD.id], role: 'internal', aiMaxPerMin: 6 },
+      ],
+      moderation: {
+        isModerator: () => false,
+        adminGroupOf: (g) => (g === GROUP ? ADMIN_GROUP : undefined),
+        wasKicked: (_g, qq) => kicked.includes(qq),
+      },
+    },
+    { configFile, stateFile: path.join(dir, 'state.json'), wikiBaseDir: path.join(dir, 'wikis') },
+    fetchImpl
+  );
+  rt.load();
+  return { rt, bot, configFile };
+}
+
+const msg = (raw: string, role = 'member', group = GROUP, user = PLAYER) => ({
+  group_id: Number(group),
+  user_id: Number(user),
+  message_id: 7,
+  raw_message: raw,
+  sender: { role },
+});
+
+test('staff schedule announcements; players cannot; edits persist to community.json', async () => {
+  const { rt, bot, configFile } = runtime();
+  assert.equal(await rt.handleGroupMessage(msg('/公告 定时 周日 20:00 群规提醒')), true);
+  assert.equal(bot.sent().length, 0); // a player's command is swallowed silently
+
+  await rt.handleGroupMessage(msg('/公告 定时 周日 20:00 群规提醒\n第二行', 'admin', GROUP, ADMIN));
+  assert.match(bot.sent()[0], /已添加本群定时公告 #1：每周日 20:00/);
+  const saved = JSON.parse(fs.readFileSync(configFile, 'utf8'));
+  assert.equal(saved.groups[0].schedules[0].text, '群规提醒\n第二行');
+
+  await rt.handleGroupMessage(msg('/公告 停 1', 'owner', GROUP, ADMIN));
+  await rt.handleGroupMessage(msg('/公告 列表', 'owner', GROUP, ADMIN));
+  assert.match(bot.sent().at(-1)!, /#1 每周日 20:00（已停）：群规提醒 第二行/);
+
+  await rt.handleGroupMessage(msg('/公告 开 1', 'owner', GROUP, ADMIN));
+  await rt.runSchedules(new Date('2026-12-13T12:01:00Z'));
+  await rt.runSchedules(new Date('2026-12-13T12:30:00Z'));
+  assert.equal(bot.sent().filter((t) => t === '群规提醒\n第二行').length, 1);
+});
+
+test('the admin group targets a group by name; @全体 falls back to plain when the quota is gone', async () => {
+  const { rt, bot } = runtime();
+  await rt.handleGroupMessage(msg('/公告 列表', 'member', ADMIN_GROUP, ADMIN));
+  assert.match(bot.sent(ADMIN_GROUP)[0], /请写目标群/);
+
+  await rt.handleGroupMessage(msg('/公告 宋元明 发 全体 今晚更新', 'member', ADMIN_GROUP, ADMIN));
+  assert.equal(bot.sent(GROUP)[0], '[CQ:at,qq=all] 今晚更新');
+  assert.match(bot.sent(ADMIN_GROUP).at(-1)!, /已发到「宋元明风云交流群」（@全体成员）/);
+
+  bot.atAllLeft = 0;
+  await rt.handleGroupMessage(msg('/公告 宋元明 发 全体 再次更新', 'member', ADMIN_GROUP, ADMIN));
+  assert.equal(bot.sent(GROUP)[1], '再次更新');
+  assert.match(bot.sent(ADMIN_GROUP).at(-1)!, /次数已用完/);
+
+  // A normal group cannot reach into another group.
+  await rt.handleGroupMessage(msg('/公告 机器人 发 hi', 'admin', GROUP, ADMIN));
+  assert.match(bot.sent(GROUP).at(-1)!, /只有在机器人管理群里/);
+});
+
+test('join requests: right answer approves, wrong answer goes to review, kicked users are refused', async () => {
+  const { rt, bot } = runtime({ joinVerify: { enabled: true, keywords: ['宋元明', '全战'] } }, undefined, ['700000666']);
+  const req = (user: string, comment: string, flag: string) => ({
+    post_type: 'request',
+    request_type: 'group',
+    sub_type: 'add',
+    group_id: Number(GROUP),
+    user_id: Number(user),
+    comment,
+    flag,
+  });
+  await rt.handleRequest(req('700000011', '问题：模组叫什么？\n答案：宋元明风云', 'f1'));
+  assert.deepEqual(bot.of('set_group_add_request')[0], { flag: 'f1', sub_type: 'add', approve: true });
+
+  await rt.handleRequest(req('700000666', '答案：宋元明', 'f2'));
+  assert.equal(bot.of('set_group_add_request')[1].approve, false);
+
+  await rt.handleRequest(req('700000012', '答案：随便', 'f3'));
+  assert.equal(bot.of('set_group_add_request').length, 2);
+  const notice = bot.sent(ADMIN_GROUP)[0];
+  assert.match(notice, /【入群待审 J1】宋元明风云交流群/);
+  assert.match(notice, /路人甲（700000012）/);
+  assert.match(notice, /回答：随便/);
+
+  await rt.handleGroupMessage(msg('/拒绝 J1 回答无关', 'member', ADMIN_GROUP, ADMIN));
+  assert.deepEqual(bot.of('set_group_add_request')[2], { flag: 'f3', sub_type: 'add', approve: false, reason: '回答无关' });
+  assert.match(bot.sent(ADMIN_GROUP).at(-1)!, /已拒绝 J1：路人甲（700000012），理由：回答无关/);
+  await rt.handleGroupMessage(msg('/通过 J1', 'member', ADMIN_GROUP, ADMIN));
+  assert.match(bot.sent(ADMIN_GROUP).at(-1)!, /没有待审的 J1/);
+
+  // Verification off: requests are left to QQ.
+  await rt.handleGroupMessage(msg('/入群 关', 'owner', GROUP, ADMIN));
+  await rt.handleRequest(req('700000013', '答案：宋元明', 'f4'));
+  assert.equal(bot.of('set_group_add_request').length, 3);
+});
+
+test('Steam updates: first sight is remembered, later updates post once with @全体', async () => {
+  let updated = 1000;
+  const fetchImpl = (async (_url: string, init: any) => {
+    assert.equal(String(init.body.get('publishedfileids[0]')), '1234567890');
+    return new Response(
+      JSON.stringify({
+        response: { publishedfiledetails: [{ publishedfileid: '1234567890', result: 1, title: 'Demo Mod', time_updated: updated }] },
+      })
+    );
+  }) as unknown as typeof fetch;
+  const { rt, bot } = runtime({ steamItems: ['1234567890', 'not-an-id'], updateAtAll: true }, fetchImpl);
+  await rt.pollSteam();
+  assert.equal(bot.sent().length, 0);
+  await rt.pollSteam();
+  assert.equal(bot.sent().length, 0);
+  updated = 1800000000;
+  await rt.pollSteam();
+  assert.equal(bot.sent().length, 1);
+  assert.match(bot.sent()[0], /^\[CQ:at,qq=all\] 【创意工坊更新】\nDemo Mod（2027\/01\/15 16:00）/);
+  assert.match(bot.sent()[0], /filedetails\/changelog\/1234567890/);
+});

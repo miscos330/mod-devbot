@@ -20,6 +20,20 @@ import {
   wikiPickPages,
 } from './community';
 import { redactAbsolutePaths } from './modIndex';
+import {
+  ANNOUNCE_USAGE,
+  JOIN_USAGE,
+  OpsCommand,
+  SteamItemInfo,
+  buildSteamUpdateNotice,
+  describeWhen,
+  joinAnswer,
+  joinAnswerOk,
+  parseOpsCommand,
+  rawTextKeepLines,
+  scheduleDue,
+  MAX_SCHEDULES,
+} from './ops';
 import { ModerationEvent, OneBotCaller } from './moderationRuntime';
 import { parseRawMessage } from './moderation';
 import { BotConfig, BugTicket, GroupBinding, ModEntry } from './types';
@@ -33,6 +47,12 @@ export interface CommunityDeps {
   groups: () => GroupBinding[];
   /** Mods with indexed files; omitted means every mod counts as searchable. */
   searchableModIds?: () => Set<string>;
+  /** Moderation's view of a group; staff commands and join review need it. */
+  moderation?: {
+    isModerator(groupId: string, qq: string): boolean;
+    adminGroupOf(groupId: string): string | undefined;
+    wasKicked(groupId: string, qq: string): boolean;
+  };
 }
 
 export interface CommunityPaths {
@@ -47,9 +67,32 @@ export const DEFAULT_COMMUNITY_PATHS: CommunityPaths = {
   wikiBaseDir: path.resolve(process.cwd(), 'data', 'wikis'),
 };
 
+interface PendingJoin {
+  groupId: string;
+  userQq: string;
+  nickname: string;
+  flag: string;
+  answer: string;
+  at: string;
+}
+
 interface CommunityState {
   announce: Record<string, { lastDate?: string; index: number }>;
   releases: Record<string, { tag: string; publishedAt: string }>;
+  /** "groupId:scheduleId" -> last date it was posted. */
+  schedules: Record<string, string>;
+  /** Steam Workshop item id -> last seen time_updated (unix seconds). */
+  steam: Record<string, number>;
+  joins: { seq: number; pending: Record<string, PendingJoin> };
+}
+
+export interface RequestEvent {
+  request_type?: string;
+  sub_type?: string;
+  group_id?: number;
+  user_id?: number;
+  comment?: string;
+  flag?: string;
 }
 
 export interface NoticeEvent {
@@ -64,15 +107,21 @@ const RELEASE_POLL_MS = 30 * 60_000;
 const WIKI_SYNC_MS = 60 * 60_000;
 const MAX_RELEASES_PER_POLL = 2;
 const MAX_WELCOME_ATS = 10;
+const STEAM_POLL_MS = 30 * 60_000;
+const PENDING_JOIN_KEEP_MS = 7 * 86400_000;
+const STEAM_DETAILS_URL = 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/';
+
+const emptyState = (): CommunityState => ({ announce: {}, releases: {}, schedules: {}, steam: {}, joins: { seq: 0, pending: {} } });
 
 export class CommunityRuntime {
   cfg: CommunityConfig = { groups: [], issues: { enabled: false, modIds: [] } };
-  state: CommunityState = { announce: {}, releases: {} };
+  state: CommunityState = emptyState();
   private wiki = new Map<string, WikiSection[]>();
   private lastHelp = new Map<string, number>();
   private pendingWelcome = new Map<string, { qqs: string[]; timer: ReturnType<typeof setTimeout> }>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastReleasePoll = 0;
+  private lastSteamPoll = 0;
   private lastWikiSync = 0;
   private ticking = false;
 
@@ -92,7 +141,7 @@ export class CommunityRuntime {
     }
     try {
       const raw = JSON.parse(fs.readFileSync(this.paths.stateFile, 'utf8'));
-      this.state = { announce: raw.announce || {}, releases: raw.releases || {} };
+      this.state = { ...emptyState(), ...raw, joins: { seq: Number(raw?.joins?.seq) || 0, pending: raw?.joins?.pending || {} } };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
     }
@@ -107,6 +156,24 @@ export class CommunityRuntime {
 
   groupCfg(groupId: string): CommunityGroupConfig | undefined {
     return this.cfg.groups.find((g) => g.groupId === groupId);
+  }
+
+  /** Staff edits persist to community.json, the same file an operator edits by hand. */
+  saveConfig(): void {
+    fs.mkdirSync(path.dirname(this.paths.configFile), { recursive: true });
+    const tmp = `${this.paths.configFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.cfg, null, 2) + '\n', 'utf8');
+    fs.renameSync(tmp, this.paths.configFile);
+  }
+
+  private ensureGroupCfg(groupId: string): CommunityGroupConfig {
+    let g = this.groupCfg(groupId);
+    if (!g) {
+      const today = shanghaiNow(new Date()).date;
+      g = sanitizeCommunityConfig({ groups: [{ groupId, announce: { enabled: false }, welcome: false, releaseBroadcast: false }] }, today).groups[0];
+      this.cfg.groups.push(g);
+    }
+    return g;
   }
 
   start(): void {
@@ -172,6 +239,11 @@ export class CommunityRuntime {
     const groupId = String(ev.group_id);
     const binding = this.deps.groups().find((g) => g.groupId === groupId);
     if (!binding) return false;
+    const ops = parseOpsCommand(rawTextKeepLines(ev.raw_message), shanghaiNow(new Date()).date);
+    if (ops) {
+      if (this.isStaff(ev)) await this.handleOps(ev, ops);
+      return true;
+    }
     const text = parseRawMessage(ev.raw_message).text;
     const m = /^[\/／](帮助|help|菜单|wiki|Wiki|WIKI)(?=\s|$)\s*(.*)$/s.exec(text);
     if (!m) return false;
@@ -263,6 +335,11 @@ export class CommunityRuntime {
     this.ticking = true;
     try {
       await this.runAnnouncements(now);
+      await this.runSchedules(now);
+      if (now.getTime() - this.lastSteamPoll >= STEAM_POLL_MS) {
+        this.lastSteamPoll = now.getTime();
+        await this.pollSteam();
+      }
       if (now.getTime() - this.lastReleasePoll >= RELEASE_POLL_MS) {
         this.lastReleasePoll = now.getTime();
         await this.pollReleases();
@@ -289,6 +366,7 @@ export class CommunityRuntime {
       if (kind === 'help') return buildHelpText(botName, links);
       if (kind === 'bug') return buildBugGuide(botName, links);
       if (kind === 'rules' && g.rulesText.trim()) return `【群规提醒】\n${g.rulesText.trim()}`;
+      if (kind === 'install' && g.installText.trim()) return `【安装说明】\n${g.installText.trim()}`;
       if (kind === 'wiki') {
         const picks = wikiPickPages(this.wikiSections(binding.modIds));
         if (picks.length === 0) continue;
@@ -365,10 +443,288 @@ export class CommunityRuntime {
       if (fresh.length === 0) continue;
       this.state.releases[modId] = { tag: latest.tag, publishedAt: latest.publishedAt };
       this.saveState();
-      for (const r of fresh) {
-        for (const gid of groupIds) await this.send(Number(gid), buildReleaseNotice(mod.name, r));
+      // One message per group, so two releases in one poll spend one @全体成员.
+      const text = fresh.map((r) => buildReleaseNotice(mod.name, r)).join('\n\n');
+      for (const gid of groupIds) await this.sendAnnouncement(Number(gid), text, Boolean(this.groupCfg(gid)?.updateAtAll));
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Scheduled announcements, Steam Workshop updates
+
+  async runSchedules(now: Date): Promise<void> {
+    const today = shanghaiNow(now).date;
+    for (const g of this.cfg.groups) {
+      if (!this.deps.groups().some((b) => b.groupId === g.groupId)) continue;
+      for (const s of g.schedules) {
+        const key = `${g.groupId}:${s.id}`;
+        if (!scheduleDue(s, now, this.state.schedules[key])) continue;
+        this.state.schedules[key] = today;
+        this.saveState();
+        await this.sendAnnouncement(Number(g.groupId), s.text, s.atAll);
       }
     }
+  }
+
+  async pollSteam(): Promise<void> {
+    const watchers = new Map<string, string[]>(); // item id -> group ids
+    for (const g of this.cfg.groups) {
+      if (!this.deps.groups().some((b) => b.groupId === g.groupId)) continue;
+      for (const id of g.steamItems) watchers.set(id, [...(watchers.get(id) || []), g.groupId]);
+    }
+    if (watchers.size === 0) return;
+    const ids = [...watchers.keys()];
+    const body = new URLSearchParams({ itemcount: String(ids.length) });
+    ids.forEach((id, i) => body.set(`publishedfileids[${i}]`, id));
+    let details: any[];
+    try {
+      const res = await this.fetchImpl(STEAM_DETAILS_URL, { method: 'POST', body, signal: AbortSignal.timeout(15_000) });
+      if (!res.ok) return;
+      details = ((await res.json()) as any)?.response?.publishedfiledetails || [];
+    } catch {
+      return; // retried on the next poll
+    }
+    const perGroup = new Map<string, SteamItemInfo[]>();
+    let changed = false;
+    for (const d of details) {
+      const id = String(d?.publishedfileid || '');
+      const t = Number(d?.time_updated);
+      if (d?.result !== 1 || !watchers.has(id) || !(t > 0)) continue;
+      const seen = this.state.steam[id];
+      if (seen !== undefined && t <= seen) continue;
+      this.state.steam[id] = t;
+      changed = true;
+      // First sight: remember the current version instead of announcing it.
+      if (seen === undefined) continue;
+      const info = { id, title: clip(String(d.title || id), 80), timeUpdated: t };
+      for (const gid of watchers.get(id)!) perGroup.set(gid, [...(perGroup.get(gid) || []), info]);
+    }
+    if (changed) this.saveState();
+    for (const [gid, items] of perGroup) {
+      await this.sendAnnouncement(Number(gid), buildSteamUpdateNotice(items), Boolean(this.groupCfg(gid)?.updateAtAll));
+    }
+  }
+
+  /** Sends with @全体成员 only while QQ still allows it today; otherwise the same text without it. */
+  async sendAnnouncement(groupId: number, text: string, atAll: boolean): Promise<'all' | 'plain' | 'failed'> {
+    const useAll = atAll && (await this.canAtAll(groupId));
+    try {
+      await this.bot.callAction('send_group_msg', { group_id: groupId, message: `${useAll ? '[CQ:at,qq=all] ' : ''}${text}` });
+      return useAll ? 'all' : 'plain';
+    } catch {
+      return 'failed';
+    }
+  }
+
+  private async canAtAll(groupId: number): Promise<boolean> {
+    try {
+      const res = await this.bot.callAction('get_group_at_all_remain', { group_id: groupId });
+      const d = res?.data ?? res;
+      return d?.can_at_all === true && Number(d?.remain_at_all_count_for_uin) > 0 && Number(d?.remain_at_all_count_for_group) > 0;
+    } catch {
+      return false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Join requests
+
+  async handleRequest(r: RequestEvent): Promise<void> {
+    if (r.request_type !== 'group' || r.sub_type !== 'add' || !r.group_id || !r.user_id || !r.flag) return;
+    const groupId = String(r.group_id);
+    const binding = this.deps.groups().find((b) => b.groupId === groupId);
+    const g = this.groupCfg(groupId);
+    if (!binding || !g?.joinVerify.enabled) return;
+    const userQq = String(r.user_id);
+    const answer = joinAnswer(r.comment || '');
+    this.prunePendingJoins(Date.now());
+
+    if (this.deps.moderation?.wasKicked(groupId, userQq)) {
+      await this.resolveJoin(r.flag, false, '曾因违反群规被移出');
+      return;
+    }
+    if (joinAnswerOk(r.comment || '', g.joinVerify.keywords)) {
+      await this.resolveJoin(r.flag, true);
+      return;
+    }
+    const adminGroup = this.deps.moderation?.adminGroupOf(groupId);
+    if (!adminGroup) return; // QQ still shows the request to the group's admins
+    const nickname = await this.nicknameOf(userQq);
+    const ref = String(++this.state.joins.seq);
+    this.state.joins.pending[ref] = { groupId, userQq, nickname, flag: r.flag, answer: clip(answer, 120), at: new Date().toISOString() };
+    this.saveState();
+    await this.send(
+      Number(adminGroup),
+      [
+        `【入群待审 J${ref}】${binding.name}（${groupId}）`,
+        `申请人：${nickname || '（未知昵称）'}（${userQq}）`,
+        `回答：${answer ? clip(answer, 120) : '（空）'}`,
+        `回复 /通过 J${ref} 或 /拒绝 J${ref} 理由`,
+      ].join('\n')
+    );
+  }
+
+  private prunePendingJoins(now: number): void {
+    for (const [ref, p] of Object.entries(this.state.joins.pending)) {
+      if (now - Date.parse(p.at) > PENDING_JOIN_KEEP_MS) delete this.state.joins.pending[ref];
+    }
+  }
+
+  private async resolveJoin(flag: string, approve: boolean, reason = ''): Promise<boolean> {
+    try {
+      await this.bot.callAction('set_group_add_request', { flag, sub_type: 'add', approve, ...(approve ? {} : { reason }) });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private async nicknameOf(qq: string): Promise<string> {
+    try {
+      const res = await this.bot.callAction('get_stranger_info', { user_id: Number(qq) });
+      return clip(String((res?.data ?? res)?.nickname || ''), 30);
+    } catch {
+      return '';
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // Staff commands: /公告 /入群 /通过 /拒绝
+
+  private isAdminGroup(groupId: string): boolean {
+    return this.deps.groups().some((b) => this.deps.moderation?.adminGroupOf(b.groupId) === groupId);
+  }
+
+  /** Group owner/admins, configured moderators, and every member of an admin group. */
+  private isStaff(ev: ModerationEvent): boolean {
+    const groupId = String(ev.group_id);
+    const role = ev.sender?.role;
+    return (
+      role === 'owner' ||
+      role === 'admin' ||
+      this.isAdminGroup(groupId) ||
+      Boolean(this.deps.moderation?.isModerator(groupId, String(ev.user_id)))
+    );
+  }
+
+  /** The group a command acts on: itself, or a named group when sent from an admin group. */
+  private targetOf(ev: ModerationEvent, target: string | undefined): GroupBinding | string {
+    const here = String(ev.group_id);
+    const groups = this.deps.groups();
+    if (!target) {
+      if (this.isAdminGroup(here)) return '在机器人管理群里请写目标群，例如：/公告 宋元明 列表';
+      return groups.find((b) => b.groupId === here)!;
+    }
+    if (!this.isAdminGroup(here)) return '只有在机器人管理群里才能指定其他群。';
+    const hits = groups.filter((b) => b.groupId !== here && (b.groupId === target || b.name.includes(target)));
+    if (hits.length === 1) return hits[0];
+    if (hits.length === 0) return `没有找到群「${clip(target, 20)}」。`;
+    return `「${clip(target, 20)}」对应多个群：${hits.map((b) => b.name).join('、')}，请写得更具体或用群号。`;
+  }
+
+  private async handleOps(ev: ModerationEvent, cmd: OpsCommand): Promise<void> {
+    if (cmd.kind === 'invalid') return this.reply(ev, `格式不对。\n${cmd.usage}`);
+    if (cmd.kind === 'review') return this.handleReview(ev, cmd.approve, cmd.ref, cmd.reason);
+    if (cmd.kind === 'announce' && cmd.action === 'help') return this.reply(ev, ANNOUNCE_USAGE);
+
+    const target = this.targetOf(ev, cmd.target);
+    if (typeof target === 'string') return this.reply(ev, target);
+    const gid = target.groupId;
+    const remote = gid !== String(ev.group_id);
+    const where = remote ? `「${target.name}」` : '本群';
+
+    if (cmd.kind === 'join') {
+      const g = this.ensureGroupCfg(gid);
+      if (cmd.action === 'on' || cmd.action === 'off') {
+        g.joinVerify.enabled = cmd.action === 'on';
+        this.saveConfig();
+      } else if (cmd.action === 'keywords') {
+        g.joinVerify.keywords = cmd.keywords;
+        this.saveConfig();
+      }
+      const note =
+        g.joinVerify.enabled && g.joinVerify.keywords.length === 0 ? '\n注意：还没有关键词，所有申请都会转人工。' : '';
+      return this.reply(
+        ev,
+        `${where}入群审核：${g.joinVerify.enabled ? '开' : '关'}\n关键词：${g.joinVerify.keywords.join(' / ') || '（无）'}${note}`
+      );
+    }
+
+    if (cmd.action === 'send') {
+      const r = await this.sendAnnouncement(Number(gid), cmd.text, cmd.atAll);
+      if (r === 'failed') return this.reply(ev, `发送到${where}失败，请检查机器人是否还在群里。`);
+      if (cmd.atAll && r === 'plain') return this.reply(ev, `已发到${where}，但今天 @全体成员 的次数已用完或没有权限，这次没有 @全体。`);
+      if (remote) return this.reply(ev, `已发到${where}${r === 'all' ? '（@全体成员）' : ''}。`);
+      return;
+    }
+    if (cmd.action === 'notice') {
+      try {
+        await this.bot.callAction('_send_group_notice', { group_id: Number(gid), content: cmd.text });
+        return this.reply(ev, `已在${where}发布正式群公告。`);
+      } catch (err) {
+        return this.reply(ev, `正式群公告发布失败：${err instanceof Error ? clip(err.message, 60) : '未知错误'}`);
+      }
+    }
+
+    const g = this.ensureGroupCfg(gid);
+    if (cmd.action === 'list') return this.reply(ev, this.describeGroupOps(target.name, g));
+    if (cmd.action === 'rotation') {
+      g.announce.enabled = cmd.on;
+      this.saveConfig();
+      return this.reply(ev, `${where}轮播公告已${cmd.on ? `开启（${g.announce.everyDays === 1 ? '每天' : `每 ${g.announce.everyDays} 天`} ${g.announce.time}）` : '关闭'}。`);
+    }
+    if (cmd.action === 'schedule') {
+      if (g.schedules.length >= MAX_SCHEDULES) return this.reply(ev, `每个群最多 ${MAX_SCHEDULES} 条定时公告，请先删掉不用的。`);
+      const id = Math.max(0, ...g.schedules.map((s) => s.id)) + 1;
+      g.schedules.push({ id, when: cmd.when, time: cmd.time, atAll: cmd.atAll, text: cmd.text, enabled: true });
+      this.saveConfig();
+      return this.reply(
+        ev,
+        `已添加${where}定时公告 #${id}：${describeWhen(cmd.when)} ${cmd.time}${cmd.atAll ? '，@全体成员' : ''}\n${clip(cmd.text, 60)}`
+      );
+    }
+    const s = g.schedules.find((x) => x.id === cmd.id);
+    if (!s) return this.reply(ev, `${where}没有编号 #${cmd.id} 的定时公告，发 /公告 列表 查看。`);
+    if (cmd.action === 'delete') g.schedules = g.schedules.filter((x) => x.id !== cmd.id);
+    else s.enabled = cmd.action === 'enable';
+    this.saveConfig();
+    const done = cmd.action === 'delete' ? '已删除' : cmd.action === 'enable' ? '已开启' : '已停用';
+    return this.reply(ev, `${where}定时公告 #${cmd.id} ${done}。`);
+  }
+
+  private describeGroupOps(name: string, g: CommunityGroupConfig): string {
+    const a = g.announce;
+    const lines = [
+      `【${name} 公告设置】`,
+      `轮播：${a.enabled ? `开，${a.everyDays === 1 ? '每天' : `每 ${a.everyDays} 天`} ${a.time}` : '关'}`,
+    ];
+    if (g.schedules.length === 0) lines.push('定时公告：无');
+    else {
+      lines.push('定时公告：');
+      for (const s of g.schedules) {
+        lines.push(
+          `#${s.id} ${describeWhen(s.when)} ${s.time}${s.atAll ? ' @全体' : ''}${s.enabled ? '' : '（已停）'}：${clip(s.text.replace(/\s+/g, ' '), 40)}`
+        );
+      }
+    }
+    lines.push(
+      `更新播报：GitHub ${g.releaseBroadcast ? '开' : '关'}，创意工坊 ${g.steamItems.length ? `${g.steamItems.length} 个物品` : '无'}${g.updateAtAll ? '，@全体成员' : ''}`,
+      `入群审核：${g.joinVerify.enabled ? `开（关键词 ${g.joinVerify.keywords.join(' / ') || '无'}）` : '关'}`
+    );
+    return lines.join('\n');
+  }
+
+  private async handleReview(ev: ModerationEvent, approve: boolean, ref: string, reason: string): Promise<void> {
+    const p = this.state.joins.pending[ref];
+    if (!p) return this.reply(ev, `没有待审的 J${ref}（可能已处理或已过期）。`);
+    const here = String(ev.group_id);
+    if (here !== p.groupId && !this.isAdminGroup(here)) return;
+    delete this.state.joins.pending[ref];
+    this.saveState();
+    const ok = await this.resolveJoin(p.flag, approve, reason || '回答不符合要求');
+    const who = `${p.nickname || p.userQq}（${p.userQq}）`;
+    if (!ok) return this.reply(ev, `J${ref} 处理失败：申请可能已被其他管理员处理或已过期。`);
+    return this.reply(ev, approve ? `已通过 J${ref}：${who}` : `已拒绝 J${ref}：${who}${reason ? `，理由：${reason}` : ''}`);
   }
 
   // -------------------------------------------------------------------------

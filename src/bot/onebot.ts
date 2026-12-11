@@ -105,6 +105,7 @@ export class OneBotClient {
   /** Runs before the Q&A handler; returning true means moderation consumed the message. */
   private moderator: ((ev: OneBotGroupMessageEvent) => Promise<boolean>) | null = null;
   private noticeHandler: ((notice: Record<string, any>) => void) | null = null;
+  private requestHandler: ((request: Record<string, any>) => void | Promise<void>) | null = null;
   private configGetter: () => BotConfig;
   private groupsGetter: () => GroupBinding[];
 
@@ -174,6 +175,11 @@ export class OneBotClient {
 
   public setModerator(fn: (ev: OneBotGroupMessageEvent) => Promise<boolean>): void {
     this.moderator = fn;
+  }
+
+  /** Receives group join requests (request.group); the handler decides approval. */
+  public setRequestHandler(fn: (request: Record<string, any>) => void | Promise<void>): void {
+    this.requestHandler = fn;
   }
 
   /** Receives every notice event except group_upload (handled here); used for join welcomes. */
@@ -373,6 +379,15 @@ export class OneBotClient {
                 );
               }
             }
+          }
+          return;
+        }
+
+        if (payload?.post_type === 'request' && payload?.request_type === 'group' && this.requestHandler) {
+          try {
+            await this.requestHandler(payload);
+          } catch (err) {
+            this.status.lastError = `request: ${err instanceof Error ? err.message : String(err)}`;
           }
           return;
         }
