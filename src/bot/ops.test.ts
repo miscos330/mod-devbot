@@ -228,7 +228,12 @@ test('join requests: right answer approves, wrong answer goes to review, kicked 
 
 test('Steam updates: first sight is remembered, later updates post once with @全体', async () => {
   let updated = 1000;
-  const fetchImpl = (async (_url: string, init: any) => {
+  const fetchImpl = (async (url: string, init: any) => {
+    if (String(url).includes('/changelog/')) {
+      return new Response(
+        `<p id="1700000000">旧说明</p><p id="${updated}">【v2 更新】<br><ul class="bb_ul"><li><b>新增</b>剧本 &amp; 势力<br></li></ul><hr></hr><br><b>v2</b> English</p>`
+      );
+    }
     assert.equal(String(init.body.get('publishedfileids[0]')), '1234567890');
     return new Response(
       JSON.stringify({
@@ -246,4 +251,18 @@ test('Steam updates: first sight is remembered, later updates post once with @�
   assert.equal(bot.sent().length, 1);
   assert.match(bot.sent()[0], /^\[CQ:at,qq=all\] 【创意工坊更新】\nDemo Mod（2027\/01\/15 16:00）/);
   assert.match(bot.sent()[0], /filedetails\/changelog\/1234567890/);
+  assert.match(bot.sent()[0], /【v2 更新】\n• 新增剧本 & 势力\n原文：/);
+  assert.doesNotMatch(bot.sent()[0], /English|旧说明/);
+});
+
+test('Steam change notes: matched by update time, Chinese half only, long notes clipped', async () => {
+  const { parseSteamChangeNote, buildSteamUpdateNotice, MAX_CHANGE_NOTE } = await import('./ops');
+  const html = '<p id="111">old</p><p id="222">【标题】<br>第一段<br><br><ul class="bb_ul"><li><b>甲</b>：一 &lt;二&gt;<br></li><li>乙</li></ul><b>已知</b>：无<br><br><hr></hr><br>English part</p>';
+  assert.equal(parseSteamChangeNote(html, 222), '【标题】\n第一段\n• 甲：一 <二>\n• 乙\n已知：无');
+  assert.equal(parseSteamChangeNote(html, 333), '');
+  assert.equal(parseSteamChangeNote('<p id="9"><hr></hr>only english</p>', 9), 'only english');
+  const long = buildSteamUpdateNotice([{ id: '1234567890', title: 'Demo Mod', timeUpdated: 1800000000, notes: '字'.repeat(MAX_CHANGE_NOTE + 50) }]);
+  assert.match(long, new RegExp(`字{${MAX_CHANGE_NOTE}}…\n完整说明：https://steamcommunity.com/sharedfiles/filedetails/changelog/1234567890`));
+  const bare = buildSteamUpdateNotice([{ id: '1234567890', title: 'Demo Mod', timeUpdated: 1800000000 }]);
+  assert.match(bare, /\n更新说明：https:/);
 });

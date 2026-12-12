@@ -239,11 +239,40 @@ export interface SteamItemInfo {
   id: string;
   title: string;
   timeUpdated: number;
+  /** Plain-text change note for this exact update, when the changelog page had one. */
+  notes?: string;
+}
+
+export const MAX_CHANGE_NOTE = 700;
+
+const HTML_ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
+
+/**
+ * Change note for the update published at `timeUpdated`, from a Workshop changelog page.
+ * Steam renders each entry as `<p id="<time_updated>">…</p>`, so the id ties the note to the
+ * update being announced; an older entry is never shown in its place. Bilingual notes are split
+ * by `<hr>`; the first non-empty part (the Chinese one on these items) is kept.
+ */
+export function parseSteamChangeNote(html: string, timeUpdated: number): string {
+  const m = new RegExp(`<p id="${timeUpdated}">([\\s\\S]*?)</p>`).exec(html);
+  if (!m) return '';
+  const part = m[1].split(/<hr\b[^>]*>(?:\s*<\/hr>)?/i).find((p) => p.replace(/<[^>]*>|\s/g, '') !== '') || '';
+  const text = part
+    .replace(/<li\b[^>]*>/gi, '\n• ')
+    .replace(/<br\s*\/?>|<\/(?:p|ul|ol|li|div)>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .replace(/&(#39|[a-z]+);/gi, (all, name: string) => HTML_ENTITIES[name.toLowerCase()] ?? all);
+  return text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join('\n');
 }
 
 export function buildSteamUpdateNotice(items: SteamItemInfo[]): string {
   const lines = ['【创意工坊更新】'];
-  for (const it of items) {
+  for (const [i, it] of items.entries()) {
+    if (i > 0) lines.push('');
     const when = new Date(it.timeUpdated * 1000).toLocaleString('zh-CN', {
       timeZone: 'Asia/Shanghai',
       hour12: false,
@@ -253,7 +282,16 @@ export function buildSteamUpdateNotice(items: SteamItemInfo[]): string {
       hour: '2-digit',
       minute: '2-digit',
     });
-    lines.push(`${it.title}（${when}）`, `更新说明：https://steamcommunity.com/sharedfiles/filedetails/changelog/${it.id}`);
+    const url = `https://steamcommunity.com/sharedfiles/filedetails/changelog/${it.id}`;
+    lines.push(`${it.title}（${when}）`);
+    const notes = (it.notes || '').trim();
+    if (!notes) {
+      lines.push(`更新说明：${url}`);
+    } else if (notes.length > MAX_CHANGE_NOTE) {
+      lines.push(`${notes.slice(0, MAX_CHANGE_NOTE).trimEnd()}…`, `完整说明：${url}`);
+    } else {
+      lines.push(notes, `原文：${url}`);
+    }
   }
   lines.push('Steam 会自动下载更新；建议重启游戏后新开一局。遇到问题发 #bug 描述。');
   return lines.join('\n');

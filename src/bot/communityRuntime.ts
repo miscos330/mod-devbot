@@ -26,6 +26,7 @@ import {
   OpsCommand,
   SteamItemInfo,
   buildSteamUpdateNotice,
+  parseSteamChangeNote,
   describeWhen,
   joinAnswer,
   joinAnswerOk,
@@ -110,6 +111,7 @@ const MAX_WELCOME_ATS = 10;
 const STEAM_POLL_MS = 30 * 60_000;
 const PENDING_JOIN_KEEP_MS = 7 * 86400_000;
 const STEAM_DETAILS_URL = 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/';
+const STEAM_CHANGELOG_URL = 'https://steamcommunity.com/sharedfiles/filedetails/changelog/';
 
 const emptyState = (): CommunityState => ({ announce: {}, releases: {}, schedules: {}, steam: {}, joins: { seq: 0, pending: {} } });
 
@@ -496,12 +498,26 @@ export class CommunityRuntime {
       changed = true;
       // First sight: remember the current version instead of announcing it.
       if (seen === undefined) continue;
-      const info = { id, title: clip(String(d.title || id), 80), timeUpdated: t };
+      const info: SteamItemInfo = { id, title: clip(String(d.title || id), 80), timeUpdated: t };
+      info.notes = await this.steamChangeNote(id, t);
       for (const gid of watchers.get(id)!) perGroup.set(gid, [...(perGroup.get(gid) || []), info]);
     }
     if (changed) this.saveState();
     for (const [gid, items] of perGroup) {
       await this.sendAnnouncement(Number(gid), buildSteamUpdateNotice(items), Boolean(this.groupCfg(gid)?.updateAtAll));
+    }
+  }
+
+  /** Chinese change note for one update; empty when the page can't be read, so the notice still goes out. */
+  private async steamChangeNote(id: string, timeUpdated: number): Promise<string> {
+    try {
+      const res = await this.fetchImpl(`${STEAM_CHANGELOG_URL}${id}`, {
+        headers: { 'Accept-Language': 'zh-CN,zh;q=0.9' },
+        signal: AbortSignal.timeout(15_000),
+      });
+      return res.ok ? parseSteamChangeNote(await res.text(), timeUpdated) : '';
+    } catch {
+      return '';
     }
   }
 
