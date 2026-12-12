@@ -6,6 +6,7 @@ import path from 'path';
 import { CommunityRuntime } from './communityRuntime';
 import { joinAnswerOk, parseOpsCommand, rawTextKeepLines, sanitizeSchedules, scheduleDue } from './ops';
 import { ModEntry } from './types';
+import { shanghaiNow } from './time';
 
 const TODAY = '2026-12-11'; // a Friday
 const PLAYER = '700000001';
@@ -265,4 +266,25 @@ test('Steam change notes: matched by update time, Chinese half only, long notes 
   assert.match(long, new RegExp(`字{${MAX_CHANGE_NOTE}}…\n完整说明：https://steamcommunity.com/sharedfiles/filedetails/changelog/1234567890`));
   const bare = buildSteamUpdateNotice([{ id: '1234567890', title: 'Demo Mod', timeUpdated: 1800000000 }]);
   assert.match(bare, /\n更新说明：https:/);
+});
+
+test('rotation: staff set interval, time and @全体; the timed message then @全体成员', async () => {
+  const TODAY = shanghaiNow(new Date()).date;
+  assert.deepEqual(parseOpsCommand('/公告 轮播 每天 20:00 全体', TODAY), { kind: 'announce', target: undefined, action: 'rotation', everyDays: 1, time: '20:00', atAll: true });
+  assert.deepEqual(parseOpsCommand('/公告 宋元明 轮播 不@', TODAY), { kind: 'announce', target: '宋元明', action: 'rotation', atAll: false });
+  assert.deepEqual(parseOpsCommand('/公告 轮播 关', TODAY), { kind: 'announce', target: undefined, action: 'rotation', on: false });
+  assert.equal(parseOpsCommand('/公告 轮播', TODAY)?.kind, 'invalid');
+  assert.equal(parseOpsCommand('/公告 轮播 周日', TODAY)?.kind, 'invalid'); // rotation runs every N days, not weekly
+
+  const { rt, bot, configFile } = runtime();
+  await rt.handleGroupMessage(msg('/公告 轮播 每天 20:00 全体', 'admin', GROUP, ADMIN));
+  assert.match(bot.sent(GROUP).at(-1)!, /轮播公告已开启（每天 20:00，@全体成员）/);
+  const saved = JSON.parse(fs.readFileSync(configFile, 'utf8')).groups[0].announce;
+  assert.deepEqual({ enabled: saved.enabled, everyDays: saved.everyDays, time: saved.time, atAll: saved.atAll, startDate: saved.startDate }, { enabled: true, everyDays: 1, time: '20:00', atAll: true, startDate: TODAY });
+
+  const before = bot.sent(GROUP).length;
+  await rt.runAnnouncements(new Date(`${TODAY}T12:00:00Z`)); // 20:00 Shanghai
+  const posted = bot.sent(GROUP).slice(before);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /^\[CQ:at,qq=all\] /);
 });

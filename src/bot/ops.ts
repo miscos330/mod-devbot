@@ -86,7 +86,7 @@ export type OpsCommand =
   | { kind: 'announce'; target?: string; action: 'notice'; text: string }
   | { kind: 'announce'; target?: string; action: 'schedule'; when: ScheduleWhen; time: string; atAll: boolean; text: string }
   | { kind: 'announce'; target?: string; action: 'enable' | 'disable' | 'delete'; id: number }
-  | { kind: 'announce'; target?: string; action: 'rotation'; on: boolean }
+  | { kind: 'announce'; target?: string; action: 'rotation'; on?: boolean; everyDays?: number; time?: string; atAll?: boolean }
   | { kind: 'join'; target?: string; action: 'show' | 'on' | 'off' }
   | { kind: 'join'; target?: string; action: 'keywords'; keywords: string[] }
   | { kind: 'review'; approve: boolean; ref: string; reason: string }
@@ -101,6 +101,7 @@ export const ANNOUNCE_USAGE = [
   '/公告 定时 每3天 20:00 内容（也可写 每天）',
   '/公告 停 编号 · /公告 开 编号 · /公告 删 编号',
   '/公告 轮播 开 · /公告 轮播 关',
+  '/公告 轮播 每天 20:00 全体 —— 改轮播的频率、时间，带「全体」会 @全体成员，「不@」取消',
   '在机器人管理群里用时，在「公告」后面加群号或群名：/公告 宋元明 发 全体 今晚更新',
 ].join('\n');
 
@@ -152,9 +153,20 @@ export function parseOpsCommand(text: string, today: string): OpsCommand | null 
   if (!action || action === '帮助') return { kind: 'announce', target, action: 'help' };
   if (action === '列表') return { kind: 'announce', target, action: 'list' };
   if (action === '轮播') {
-    const on = tail.trim();
-    if (on !== '开' && on !== '关') return { kind: 'invalid', usage: ANNOUNCE_USAGE };
-    return { kind: 'announce', target, action: 'rotation', on: on === '开' };
+    const cmd: Extract<OpsCommand, { action: 'rotation' }> = { kind: 'announce', target, action: 'rotation' };
+    for (const w of tail.trim().split(/\s+/).filter(Boolean)) {
+      const when = parseWhen(w, today);
+      if (w === '开' || w === '关') cmd.on = w === '开';
+      else if (w === '全体' || w === '@全体成员' || w === '@全体') cmd.atAll = true;
+      else if (w === '不@' || w === '不艾特' || w === '不@全体') cmd.atAll = false;
+      else if (TIME_RE.test(w)) cmd.time = w;
+      else if (when?.type === 'every') cmd.everyDays = when.days;
+      else return { kind: 'invalid', usage: ANNOUNCE_USAGE };
+    }
+    if (cmd.on === undefined && cmd.everyDays === undefined && cmd.time === undefined && cmd.atAll === undefined) {
+      return { kind: 'invalid', usage: ANNOUNCE_USAGE };
+    }
+    return cmd;
   }
   if (action === '停' || action === '开' || action === '删') {
     const id = Math.floor(Number(tail.trim()));

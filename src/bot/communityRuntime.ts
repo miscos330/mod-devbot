@@ -111,6 +111,10 @@ const MAX_WELCOME_ATS = 10;
 const STEAM_POLL_MS = 30 * 60_000;
 const PENDING_JOIN_KEEP_MS = 7 * 86400_000;
 const STEAM_DETAILS_URL = 'https://api.steampowered.com/ISteamRemoteStorage/GetPublishedFileDetails/v1/';
+function describeRotation(a: { everyDays: number; time: string; atAll: boolean }): string {
+  return `${a.everyDays === 1 ? '每天' : `每 ${a.everyDays} 天`} ${a.time}${a.atAll ? '，@全体成员' : ''}`;
+}
+
 const STEAM_CHANGELOG_URL = 'https://steamcommunity.com/sharedfiles/filedetails/changelog/';
 
 const emptyState = (): CommunityState => ({ announce: {}, releases: {}, schedules: {}, steam: {}, joins: { seq: 0, pending: {} } });
@@ -389,7 +393,7 @@ export class CommunityRuntime {
       const text = this.nextAnnouncement(g.groupId);
       (this.state.announce[g.groupId] ||= { index: 0 }).lastDate = today;
       this.saveState();
-      if (text) await this.send(Number(g.groupId), text);
+      if (text) await this.sendAnnouncement(Number(g.groupId), text, g.announce.atAll);
     }
   }
 
@@ -685,9 +689,17 @@ export class CommunityRuntime {
     const g = this.ensureGroupCfg(gid);
     if (cmd.action === 'list') return this.reply(ev, this.describeGroupOps(target.name, g));
     if (cmd.action === 'rotation') {
-      g.announce.enabled = cmd.on;
+      const a = g.announce;
+      if (cmd.everyDays !== undefined && cmd.everyDays !== a.everyDays) {
+        a.everyDays = cmd.everyDays;
+        a.startDate = shanghaiNow(new Date()).date;
+      }
+      if (cmd.time !== undefined) a.time = cmd.time;
+      if (cmd.atAll !== undefined) a.atAll = cmd.atAll;
+      // Changing the schedule implies the rotation should run; only an explicit 关 turns it off.
+      a.enabled = cmd.on ?? true;
       this.saveConfig();
-      return this.reply(ev, `${where}轮播公告已${cmd.on ? `开启（${g.announce.everyDays === 1 ? '每天' : `每 ${g.announce.everyDays} 天`} ${g.announce.time}）` : '关闭'}。`);
+      return this.reply(ev, `${where}轮播公告已${a.enabled ? `开启（${describeRotation(a)}）` : '关闭'}。`);
     }
     if (cmd.action === 'schedule') {
       if (g.schedules.length >= MAX_SCHEDULES) return this.reply(ev, `每个群最多 ${MAX_SCHEDULES} 条定时公告，请先删掉不用的。`);
@@ -712,7 +724,7 @@ export class CommunityRuntime {
     const a = g.announce;
     const lines = [
       `【${name} 公告设置】`,
-      `轮播：${a.enabled ? `开，${a.everyDays === 1 ? '每天' : `每 ${a.everyDays} 天`} ${a.time}` : '关'}`,
+      `轮播：${a.enabled ? `开，${describeRotation(a)}` : '关'}`,
     ];
     if (g.schedules.length === 0) lines.push('定时公告：无');
     else {

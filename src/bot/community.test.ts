@@ -140,7 +140,7 @@ test('Paradox markup is stripped from localisation text', () => {
 });
 
 test('announcements fire once per slot day inside a two-hour window (Shanghai time)', () => {
-  const cfg = { enabled: true, everyDays: 3, time: '20:00', startDate: '2026-12-10' };
+  const cfg = { enabled: true, everyDays: 3, time: '20:00', startDate: '2026-12-10', atAll: false };
   const at = (iso: string) => new Date(iso);
   assert.equal(shanghaiNow(at('2026-12-10T12:05:00Z')).date, '2026-12-10');
   assert.equal(announcementDue(cfg, at('2026-12-10T11:59:00Z'), undefined), false); // 19:59
@@ -158,7 +158,7 @@ test('config sanitising defaults and clamps', () => {
     '2026-12-10'
   );
   assert.equal(c.groups.length, 1);
-  assert.deepEqual(c.groups[0].announce, { enabled: true, everyDays: 30, time: '20:00', startDate: '2026-12-10' });
+  assert.deepEqual(c.groups[0].announce, { enabled: true, everyDays: 30, time: '20:00', startDate: '2026-12-10', atAll: false });
   assert.equal(c.groups[0].welcome, true);
   assert.deepEqual(c.issues, { enabled: true, modIds: ['a'] });
 });

@@ -13,6 +13,8 @@ export interface AnnounceConfig {
   time: string;
   /** "YYYY-MM-DD"; announcements fire on days where (date - startDate) % everyDays == 0. */
   startDate: string;
+  /** Prefix the rotation message with @全体成员 (falls back to a plain message when QQ's daily quota is used up). */
+  atAll: boolean;
 }
 
 export interface CommunityGroupConfig {
@@ -54,6 +56,7 @@ export function sanitizeCommunityConfig(raw: any, today: string): CommunityConfi
             everyDays: Math.min(30, Math.max(1, Math.floor(Number(g?.announce?.everyDays) || 3))),
             time: TIME_RE.test(String(g?.announce?.time)) ? String(g.announce.time) : '20:00',
             startDate: DATE_RE.test(String(g?.announce?.startDate)) ? String(g.announce.startDate) : today,
+            atAll: g?.announce?.atAll === true,
           },
           welcome: g?.welcome !== false,
           releaseBroadcast: g?.releaseBroadcast !== false,
