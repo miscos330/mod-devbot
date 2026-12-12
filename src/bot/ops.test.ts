@@ -288,3 +288,46 @@ test('rotation: staff set interval, time and @全体; the timed message then @�
   assert.equal(posted.length, 1);
   assert.match(posted[0], /^\[CQ:at,qq=all\] /);
 });
+
+test('Bilibili uploads: first sight is remembered, retries 412, posts only new matching titles', async () => {
+  const { parseBiliArchives, biliTitleMatches, buildBiliVideoNotice, sanitizeBiliWatch } = await import('./ops');
+  assert.equal(sanitizeBiliWatch({ uid: 'abc' }), null);
+  assert.deepEqual(sanitizeBiliWatch({ uid: 12345, keywords: ['EU5', ' ', 'EU5', '欧陆风云5'], atAll: 1 }), { uid: '12345', keywords: ['EU5', '欧陆风云5'], atAll: false });
+  assert.equal(biliTitleMatches('【欧陆风云5】凤凰计划', ['eu5', '欧陆风云5']), true);
+  assert.equal(biliTitleMatches('【钢铁雄心4】破碎黎明', ['eu5', '欧陆风云5']), false);
+  assert.deepEqual(parseBiliArchives({ code: -412 }), []);
+
+  const archives = [
+    { bvid: 'BV1aaaaaaaaa', title: '【钢铁雄心4】新视频', pubdate: 300, desc: '' },
+    { bvid: 'BV1bbbbbbbbb', title: '【欧陆风云5】旧视频', pubdate: 100, desc: '旧' },
+  ];
+  let refusals = 0;
+  const fetchImpl = (async (url: string, init: any) => {
+    assert.match(String(url), /recArchivesByKeywords\?mid=12345&/);
+    assert.match(init.headers.Referer, /space\.bilibili\.com\/12345/);
+    if (refusals > 0) {
+      refusals--;
+      return new Response('<html>412</html>', { status: 412 });
+    }
+    return new Response(JSON.stringify({ code: 0, data: { archives } }));
+  }) as unknown as typeof fetch;
+  const { rt, bot } = runtime({ bili: { uid: '12345', keywords: ['欧陆风云5'], atAll: false } }, fetchImpl);
+  rt.biliRetryMs = 0;
+
+  await rt.pollBili(); // first sight
+  assert.equal(bot.sent(GROUP).length, 0);
+
+  archives.unshift({ bvid: 'BV1ccccccccc', title: '【欧陆风云5】凤凰计划｜新剧本', pubdate: 400, desc: '第一行\n\n第二行' });
+  refusals = 2; // two 412s, third attempt succeeds
+  await rt.pollBili();
+  const sent = bot.sent(GROUP);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0], '【B站新视频】\n【欧陆风云5】凤凰计划｜新剧本\n第一行\n第二行\nhttps://www.bilibili.com/video/BV1ccccccccc');
+
+  await rt.pollBili(); // nothing new
+  refusals = 3; // every attempt refused: no post, retried next poll
+  await rt.pollBili();
+  assert.equal(bot.sent(GROUP).length, 1);
+
+  assert.match(buildBiliVideoNotice([{ bvid: 'BV1ddddddddd', title: 't', pubdate: 1, desc: '字'.repeat(200) }]), /字{120}…\nhttps/);
+});

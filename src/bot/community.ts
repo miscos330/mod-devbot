@@ -1,7 +1,7 @@
 // Player-facing text: help, scheduled announcements, release notes, welcome,
 // and the plain-language /查 reply for public groups. Pure functions only.
 
-import { JoinVerifyConfig, ScheduleEntry, sanitizeJoinVerify, sanitizeSchedules } from './ops';
+import { BiliWatch, JoinVerifyConfig, ScheduleEntry, sanitizeBiliWatch, sanitizeJoinVerify, sanitizeSchedules } from './ops';
 import { dayNumber, shanghaiNow } from './time';
 import { GameType, KnowledgeHit, ModEntry } from './types';
 import { WikiHit, WikiSection, clip, githubSlug, wikiHomeUrl, wikiPageUrl } from './wiki';
@@ -19,6 +19,8 @@ export interface AnnounceConfig {
 
 export interface CommunityGroupConfig {
   groupId: string;
+  /** Announce new uploads from a Bilibili account; null = off. */
+  bili: BiliWatch | null;
   announce: AnnounceConfig;
   welcome: boolean;
   releaseBroadcast: boolean;
@@ -68,6 +70,7 @@ export function sanitizeCommunityConfig(raw: any, today: string): CommunityConfi
             : [],
           schedules: sanitizeSchedules(g?.schedules, today),
           joinVerify: sanitizeJoinVerify(g?.joinVerify),
+          bili: sanitizeBiliWatch(g?.bili),
         }))
     : [];
   const issueMods = Array.isArray(raw?.issues?.modIds) ? raw.issues.modIds.map(String) : [];

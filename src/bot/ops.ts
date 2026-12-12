@@ -308,3 +308,62 @@ export function buildSteamUpdateNotice(items: SteamItemInfo[]): string {
   lines.push('Steam 会自动下载更新；建议重启游戏后新开一局。遇到问题发 #bug 描述。');
   return lines.join('\n');
 }
+
+// ---------------------------------------------------------------------------
+// Bilibili uploads
+
+export interface BiliVideo {
+  bvid: string;
+  title: string;
+  /** Unix seconds. */
+  pubdate: number;
+  desc: string;
+}
+
+export interface BiliWatch {
+  /** Bilibili user id (mid) whose uploads are announced. */
+  uid: string;
+  /** Only titles containing one of these (case-insensitive) are announced; empty = every upload. */
+  keywords: string[];
+  atAll: boolean;
+}
+
+export function sanitizeBiliWatch(raw: any): BiliWatch | null {
+  const uid = String(raw?.uid ?? '').trim();
+  if (!/^\d{1,12}$/.test(uid)) return null;
+  const keywords = Array.isArray(raw?.keywords)
+    ? [...new Set<string>(raw.keywords.map((k: unknown) => String(k).trim()).filter(Boolean))].slice(0, 10).map((k) => k.slice(0, 20))
+    : [];
+  return { uid, keywords, atAll: raw?.atAll === true };
+}
+
+/** Videos from `x/series/recArchivesByKeywords`; anything malformed is dropped. */
+export function parseBiliArchives(json: any): BiliVideo[] {
+  if (json?.code !== 0 || !Array.isArray(json?.data?.archives)) return [];
+  return json.data.archives
+    .filter((a: any) => /^BV[0-9A-Za-z]{10}$/.test(String(a?.bvid)) && Number(a?.pubdate) > 0 && typeof a?.title === 'string')
+    .map((a: any) => ({ bvid: String(a.bvid), title: a.title, pubdate: Number(a.pubdate), desc: typeof a.desc === 'string' ? a.desc : '' }));
+}
+
+export function biliTitleMatches(title: string, keywords: string[]): boolean {
+  const t = title.toLowerCase();
+  return keywords.length === 0 || keywords.some((k) => t.includes(k.toLowerCase()));
+}
+
+export const MAX_BILI_DESC = 120;
+
+export function buildBiliVideoNotice(videos: BiliVideo[]): string {
+  const lines = ['【B站新视频】'];
+  for (const [i, v] of videos.entries()) {
+    if (i > 0) lines.push('');
+    lines.push(v.title);
+    const desc = v.desc
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join('\n');
+    if (desc && desc !== '-') lines.push(desc.length > MAX_BILI_DESC ? `${desc.slice(0, MAX_BILI_DESC).trimEnd()}…` : desc);
+    lines.push(`https://www.bilibili.com/video/${v.bvid}`);
+  }
+  return lines.join('\n');
+}

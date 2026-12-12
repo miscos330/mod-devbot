@@ -27,6 +27,10 @@ import {
   SteamItemInfo,
   buildSteamUpdateNotice,
   parseSteamChangeNote,
+  BiliVideo,
+  biliTitleMatches,
+  buildBiliVideoNotice,
+  parseBiliArchives,
   describeWhen,
   joinAnswer,
   joinAnswerOk,
@@ -84,6 +88,8 @@ interface CommunityState {
   schedules: Record<string, string>;
   /** Steam Workshop item id -> last seen time_updated (unix seconds). */
   steam: Record<string, number>;
+  /** "groupId:uid" -> pubdate (unix seconds) of the newest upload already handled for that group. */
+  bili: Record<string, number>;
   joins: { seq: number; pending: Record<string, PendingJoin> };
 }
 
@@ -116,8 +122,13 @@ function describeRotation(a: { everyDays: number; time: string; atAll: boolean }
 }
 
 const STEAM_CHANGELOG_URL = 'https://steamcommunity.com/sharedfiles/filedetails/changelog/';
+// Unsigned endpoint that still answers without WBI signing or cookies (other space-list APIs return 412/-352).
+const BILI_ARCHIVES_URL = 'https://api.bilibili.com/x/series/recArchivesByKeywords';
+const BILI_ATTEMPTS = 3;
+const MAX_BILI_PER_POST = 3;
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
-const emptyState = (): CommunityState => ({ announce: {}, releases: {}, schedules: {}, steam: {}, joins: { seq: 0, pending: {} } });
+const emptyState = (): CommunityState => ({ announce: {}, releases: {}, schedules: {}, steam: {}, bili: {}, joins: { seq: 0, pending: {} } });
 
 export class CommunityRuntime {
   cfg: CommunityConfig = { groups: [], issues: { enabled: false, modIds: [] } };
@@ -128,6 +139,9 @@ export class CommunityRuntime {
   private timer: ReturnType<typeof setInterval> | null = null;
   private lastReleasePoll = 0;
   private lastSteamPoll = 0;
+  private lastBiliPoll = 0;
+  /** Pause between retries after Bilibili's intermittent 412 anti-bot replies; tests set it to 0. */
+  biliRetryMs = 10_000;
   private lastWikiSync = 0;
   private ticking = false;
 
@@ -346,6 +360,10 @@ export class CommunityRuntime {
         this.lastSteamPoll = now.getTime();
         await this.pollSteam();
       }
+      if (now.getTime() - this.lastBiliPoll >= STEAM_POLL_MS) {
+        this.lastBiliPoll = now.getTime();
+        await this.pollBili();
+      }
       if (now.getTime() - this.lastReleasePoll >= RELEASE_POLL_MS) {
         this.lastReleasePoll = now.getTime();
         await this.pollReleases();
@@ -509,6 +527,52 @@ export class CommunityRuntime {
     if (changed) this.saveState();
     for (const [gid, items] of perGroup) {
       await this.sendAnnouncement(Number(gid), buildSteamUpdateNotice(items), Boolean(this.groupCfg(gid)?.updateAtAll));
+    }
+  }
+
+  /** Newest uploads of a Bilibili account; null when every attempt was refused (retried on the next poll). */
+  async fetchBiliUploads(uid: string): Promise<BiliVideo[] | null> {
+    const url = `${BILI_ARCHIVES_URL}?mid=${uid}&keywords=&ps=10&pn=1`;
+    for (let attempt = 0; attempt < BILI_ATTEMPTS; attempt++) {
+      if (attempt > 0 && this.biliRetryMs > 0) await new Promise((r) => setTimeout(r, this.biliRetryMs));
+      try {
+        const res = await this.fetchImpl(url, {
+          headers: { 'User-Agent': BROWSER_UA, Referer: `https://space.bilibili.com/${uid}/video` },
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (!res.ok) continue; // 412 = anti-bot throttle; usually clears within seconds
+        const json = (await res.json()) as any;
+        if (json?.code === 0) return parseBiliArchives(json);
+      } catch {
+        // network error: try again
+      }
+    }
+    return null;
+  }
+
+  async pollBili(): Promise<void> {
+    const watches = this.cfg.groups.filter((g) => g.bili && this.deps.groups().some((b) => b.groupId === g.groupId));
+    const uploads = new Map<string, BiliVideo[] | null>();
+    for (const g of watches) {
+      const w = g.bili!;
+      if (!uploads.has(w.uid)) uploads.set(w.uid, await this.fetchBiliUploads(w.uid));
+      const list = uploads.get(w.uid);
+      if (!list) continue;
+      const key = `${g.groupId}:${w.uid}`;
+      const matching = list.filter((v) => biliTitleMatches(v.title, w.keywords));
+      const newest = Math.max(0, ...matching.map((v) => v.pubdate));
+      const seen = this.state.bili[key];
+      if (seen === undefined) {
+        // First sight: remember what is already up instead of announcing the back catalogue.
+        this.state.bili[key] = newest;
+        this.saveState();
+        continue;
+      }
+      const fresh = matching.filter((v) => v.pubdate > seen).sort((a, b) => a.pubdate - b.pubdate).slice(-MAX_BILI_PER_POST);
+      if (fresh.length === 0) continue;
+      this.state.bili[key] = Math.max(seen, newest);
+      this.saveState();
+      await this.sendAnnouncement(Number(g.groupId), buildBiliVideoNotice(fresh), w.atAll);
     }
   }
 
@@ -737,6 +801,7 @@ export class CommunityRuntime {
     }
     lines.push(
       `更新播报：GitHub ${g.releaseBroadcast ? '开' : '关'}，创意工坊 ${g.steamItems.length ? `${g.steamItems.length} 个物品` : '无'}${g.updateAtAll ? '，@全体成员' : ''}`,
+      `B站新视频：${g.bili ? `UP 主 ${g.bili.uid}${g.bili.keywords.length ? `，标题含 ${g.bili.keywords.join(' / ')}` : ''}${g.bili.atAll ? '，@全体成员' : ''}` : '关'}`,
       `入群审核：${g.joinVerify.enabled ? `开（关键词 ${g.joinVerify.keywords.join(' / ') || '无'}）` : '关'}`
     );
     return lines.join('\n');
