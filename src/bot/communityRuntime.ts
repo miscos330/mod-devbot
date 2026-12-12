@@ -125,6 +125,7 @@ const STEAM_CHANGELOG_URL = 'https://steamcommunity.com/sharedfiles/filedetails/
 // Unsigned endpoint that still answers without WBI signing or cookies (other space-list APIs return 412/-352).
 const BILI_ARCHIVES_URL = 'https://api.bilibili.com/x/series/recArchivesByKeywords';
 const BILI_ATTEMPTS = 3;
+const BILI_RETRY_POLL_MS = 5 * 60_000;
 const MAX_BILI_PER_POST = 3;
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36';
 
@@ -361,8 +362,8 @@ export class CommunityRuntime {
         await this.pollSteam();
       }
       if (now.getTime() - this.lastBiliPoll >= STEAM_POLL_MS) {
-        this.lastBiliPoll = now.getTime();
-        await this.pollBili();
+        // A refused check is retried after BILI_RETRY_POLL_MS rather than a full interval.
+        this.lastBiliPoll = (await this.pollBili()) ? now.getTime() : now.getTime() - STEAM_POLL_MS + BILI_RETRY_POLL_MS;
       }
       if (now.getTime() - this.lastReleasePoll >= RELEASE_POLL_MS) {
         this.lastReleasePoll = now.getTime();
@@ -533,6 +534,7 @@ export class CommunityRuntime {
   /** Newest uploads of a Bilibili account; null when every attempt was refused (retried on the next poll). */
   async fetchBiliUploads(uid: string): Promise<BiliVideo[] | null> {
     const url = `${BILI_ARCHIVES_URL}?mid=${uid}&keywords=&ps=10&pn=1`;
+    const outcomes: string[] = [];
     for (let attempt = 0; attempt < BILI_ATTEMPTS; attempt++) {
       if (attempt > 0 && this.biliRetryMs > 0) await new Promise((r) => setTimeout(r, this.biliRetryMs));
       try {
@@ -540,24 +542,34 @@ export class CommunityRuntime {
           headers: { 'User-Agent': BROWSER_UA, Referer: `https://space.bilibili.com/${uid}/video` },
           signal: AbortSignal.timeout(15_000),
         });
-        if (!res.ok) continue; // 412 = anti-bot throttle; usually clears within seconds
+        if (!res.ok) {
+          outcomes.push(String(res.status)); // 412 = anti-bot throttle; usually clears within seconds
+          continue;
+        }
         const json = (await res.json()) as any;
         if (json?.code === 0) return parseBiliArchives(json);
-      } catch {
-        // network error: try again
+        outcomes.push(`code ${json?.code}`);
+      } catch (err) {
+        outcomes.push(err instanceof Error ? err.name : 'error');
       }
     }
+    console.warn(`[bili] uploads of ${uid} unavailable (${outcomes.join(', ')}); retrying later`);
     return null;
   }
 
-  async pollBili(): Promise<void> {
+  /** False when some watched account couldn't be read, so the caller retries sooner. */
+  async pollBili(): Promise<boolean> {
+    let complete = true;
     const watches = this.cfg.groups.filter((g) => g.bili && this.deps.groups().some((b) => b.groupId === g.groupId));
     const uploads = new Map<string, BiliVideo[] | null>();
     for (const g of watches) {
       const w = g.bili!;
       if (!uploads.has(w.uid)) uploads.set(w.uid, await this.fetchBiliUploads(w.uid));
       const list = uploads.get(w.uid);
-      if (!list) continue;
+      if (!list) {
+        complete = false;
+        continue;
+      }
       const key = `${g.groupId}:${w.uid}`;
       const matching = list.filter((v) => biliTitleMatches(v.title, w.keywords));
       const newest = Math.max(0, ...matching.map((v) => v.pubdate));
@@ -572,8 +584,10 @@ export class CommunityRuntime {
       if (fresh.length === 0) continue;
       this.state.bili[key] = Math.max(seen, newest);
       this.saveState();
-      await this.sendAnnouncement(Number(g.groupId), buildBiliVideoNotice(fresh), w.atAll);
+      const sent = await this.sendAnnouncement(Number(g.groupId), buildBiliVideoNotice(fresh), w.atAll);
+      console.log(`[bili] ${fresh.map((v) => v.bvid).join(',')} -> group ${g.groupId}: ${sent}`);
     }
+    return complete;
   }
 
   /** Chinese change note for one update; empty when the page can't be read, so the notice still goes out. */

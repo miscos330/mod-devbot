@@ -325,8 +325,9 @@ test('Bilibili uploads: first sight is remembered, retries 412, posts only new m
   assert.equal(sent[0], '【B站新视频】\n【欧陆风云5】凤凰计划｜新剧本\n第一行\n第二行\nhttps://www.bilibili.com/video/BV1ccccccccc');
 
   await rt.pollBili(); // nothing new
-  refusals = 3; // every attempt refused: no post, retried next poll
-  await rt.pollBili();
+  refusals = 3; // every attempt refused: no post, and the caller is told to retry sooner
+  assert.equal(await rt.pollBili(), false);
+  assert.equal(await rt.pollBili(), true);
   assert.equal(bot.sent(GROUP).length, 1);
 
   assert.match(buildBiliVideoNotice([{ bvid: 'BV1ddddddddd', title: 't', pubdate: 1, desc: '字'.repeat(200) }]), /字{120}…\nhttps/);
