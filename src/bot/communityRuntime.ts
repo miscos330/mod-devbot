@@ -1,3 +1,4 @@
+import { expandQueryAliases } from './textUtils';
 import { execFile } from 'child_process';
 import fs from 'fs';
 import path from 'path';
@@ -289,7 +290,7 @@ export class CommunityRuntime {
       await this.reply(ev, ['Wiki 目录：', ...withWiki.map((l) => `${l.mod.name}：${wikiHomeUrl(l.slug!)}`)].join('\n'));
       return true;
     }
-    const hits = searchWiki(query, this.wikiSections(binding.modIds), 3);
+    const hits = searchWiki(expandQueryAliases(query), this.wikiSections(binding.modIds), 3);
     if (hits.length === 0) {
       await this.reply(
         ev,

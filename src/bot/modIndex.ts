@@ -792,14 +792,29 @@ function deriveBaseScriptKey(locKey: string): string {
 
 function scoreText(text: string, tokens: string[]): number {
   if (!tokens.length) return 0;
-  const lower = text.toLowerCase();
-  let score = 0;
-  for (const token of tokens) {
-    if (lower.includes(token)) {
-      score += token.length >= 4 ? 3 : token.length === 3 ? 2 : 1;
-    }
+  return scoreLower(text.toLowerCase(), tokens);
+}
+
+// A short Latin token ("roc", "chi") is a tag or an abbreviation, not a word fragment:
+// it must stand alone, or "roc" finds every English event that says "process".
+// Longer ones must start a word ("phoen" still finds "byz_phoenix", not "xphoenix").
+const tokenPatterns = new Map<string, RegExp | null>();
+function tokenPattern(token: string): RegExp | null {
+  let re = tokenPatterns.get(token);
+  if (re === undefined) {
+    if (!/^[a-z0-9]+$/.test(token)) re = null;
+    else if (token.length <= 3) re = new RegExp(`(?:^|[^a-z0-9])${token}(?![a-z0-9])`);
+    else re = new RegExp(`(?:^|[^a-z0-9])${token}`);
+    if (tokenPatterns.size > 5000) tokenPatterns.clear();
+    tokenPatterns.set(token, re);
   }
-  return score;
+  return re;
+}
+
+function tokenIn(lowerHay: string, token: string): boolean {
+  if (!lowerHay.includes(token)) return false;
+  const re = tokenPattern(token);
+  return re ? re.test(lowerHay) : true;
 }
 
 // Parsed views of a document, cached on the document object itself. Docs are
@@ -846,7 +861,7 @@ function cachedBlocks(doc: ModDocument) {
 function scoreLower(lowerHay: string, tokens: string[]): number {
   let score = 0;
   for (const token of tokens) {
-    if (lowerHay.includes(token)) {
+    if (tokenIn(lowerHay, token)) {
       score += token.length >= 4 ? 3 : token.length === 3 ? 2 : 1;
     }
   }
@@ -1114,8 +1129,18 @@ export function searchModKnowledge(
     }
   }
 
-  return pickOnePerScript(Array.from(seen.values()).sort(compareHits), limit);
+  // Players read Chinese: when a mod has the text in Chinese, its English copy is a duplicate.
+  const zhMods = new Set(
+    [...seen.values()].filter((h) => h.sourceType === 'localization' && isChineseLocPath(h.filePath)).map((h) => h.modId)
+  );
+  const ranked = Array.from(seen.values())
+    .filter((h) => !(h.sourceType === 'localization' && zhMods.has(h.modId) && isEnglishLocPath(h.filePath)))
+    .sort(compareHits);
+  return pickOnePerScript(ranked, limit);
 }
+
+const isChineseLocPath = (p: string) => /simp_chinese|schinese|zh[-_]?cn/i.test(p);
+const isEnglishLocPath = (p: string) => /(^|[\\/_])english([\\/_.]|$)/i.test(p);
 
 // A name entry ("戈林四年计划全权统制") is what players search for; the matching
 // _desc / _tt entries are long prose that contains the same words by accident

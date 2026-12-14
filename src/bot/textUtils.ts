@@ -48,3 +48,36 @@ export function tokenizeQuery(query: string): string[] {
 
   return Array.from(tokens);
 }
+
+// ---------------------------------------------------------------------------
+// Player shorthand and outgoing wording
+
+/**
+ * Shorthand players use for a country, mapped to the names the game text uses.
+ * Matched as a whole word for Latin letters ("roc", not the "roc" in "process").
+ */
+const QUERY_ALIASES: { pattern: RegExp; adds: string }[] = [
+  { pattern: /(^|[^a-z0-9])roc([^a-z0-9]|$)|民国|国府|国民政府|國民政府/i, adds: '国民政府 中华民国 CHI' },
+  { pattern: /(^|[^a-z0-9])prc([^a-z0-9]|$)/i, adds: '中华人民共和国 PRC' },
+];
+
+/** The query plus the game's own names for any country shorthand in it. */
+export function expandQueryAliases(query: string): string {
+  const adds = QUERY_ALIASES.filter((a) => a.pattern.test(query)).map((a) => a.adds);
+  return adds.length ? `${query} ${adds.join(' ')}` : query;
+}
+
+/**
+ * QQ groups are reviewed under mainland rules: the bot never names the ROC as a state or quotes
+ * its flag, even when the game text does. Applied to every message the bot sends.
+ */
+const OUTGOING_REWRITES: [RegExp, string][] = [
+  [/中华民国|中華民國/g, '国民政府'],
+  [/青天白日满地红旗?|青天白日滿地紅旗?/g, '国民政府旗帜'],
+];
+
+export function safeOutgoingText(text: string): string {
+  let out = text;
+  for (const [re, to] of OUTGOING_REWRITES) out = out.replace(re, to);
+  return out;
+}

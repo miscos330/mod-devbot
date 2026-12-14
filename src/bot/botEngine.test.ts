@@ -381,3 +381,28 @@ test('document summaries drop the text, count lines, and are reused for the same
   assert.equal(docSummaries([doc])[0], s);
   assert.equal(docSummary({ ...doc, content: '' }).lineCount, 1);
 });
+
+test('ROC: alias to the game names, whole-word Latin tokens, Chinese text first, safe wording out', async () => {
+  const { expandQueryAliases, safeOutgoingText } = await import('./textUtils');
+  const { withSafeText } = await import('./onebot');
+  const { searchModKnowledge } = await import('./modIndex');
+  assert.match(expandQueryAliases('现在ROC能玩到几年'), /中华民国/);
+  assert.match(expandQueryAliases('国府能统一吗'), /CHI/);
+  assert.equal(expandQueryAliases('process economy'), 'process economy');
+  assert.equal(safeOutgoingText('中华民国（CHI）升起青天白日满地红旗'), '国民政府（CHI）升起国民政府旗帜');
+  assert.deepEqual(withSafeText('send_group_msg', { group_id: 1, message: '中华民国' }), { group_id: 1, message: '国民政府' });
+  assert.deepEqual(withSafeText('get_group_info', { message: '中华民国' }), { message: '中华民国' });
+
+  const now = new Date().toISOString();
+  const en = 'l_english:\n CHI_Economy.10.d: "Printing money is the only way to proceed with the process."\n CHI_democratic: "Republic of China"\n';
+  const zh = 'l_simp_chinese:\n CHI_Economy.10.d: "印钞是唯一的出路。"\n CHI_democratic: "中华民国"\n';
+  const docs = [
+    { id: 'e', modId: 'm', game: 'hoi4' as const, path: 'localisation/english/CHI_l_english.yml', kind: 'localization' as const, title: 'en', content: en, updatedAt: now },
+    { id: 'z', modId: 'm', game: 'hoi4' as const, path: 'localisation/simp_chinese/CHI_l_simp_chinese.yml', kind: 'localization' as const, title: 'zh', content: zh, updatedAt: now },
+  ];
+  assert.equal(searchModKnowledge('roc', docs, 5).length, 0, '"roc" is not part of "process"');
+  const hits = searchModKnowledge(expandQueryAliases('ROC'), docs, 5);
+  assert.ok(hits.length > 0);
+  assert.ok(hits.every((h) => !h.filePath.includes('english')), 'the English copy of Chinese text is dropped');
+  assert.equal(hits[0].matchedKey, 'CHI_democratic');
+});

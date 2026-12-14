@@ -2,6 +2,7 @@ import fs from 'fs';
 import WebSocket from 'ws';
 import { BotConfig, GroupBinding, OneBotConnectionStatus } from './types';
 import { MAX_SINGLE_FILE_BYTES } from './modIndex';
+import { safeOutgoingText } from './textUtils';
 
 export interface OneBotGroupMessageEvent {
   post_type: 'message';
@@ -194,6 +195,7 @@ export class OneBotClient {
         return;
       }
 
+      params = withSafeText(action, params);
       const echo = `rpc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const timer = setTimeout(() => {
         this.pendingRpc.delete(echo);
@@ -373,7 +375,7 @@ export class OneBotClient {
                     action: 'send_group_msg',
                     params: {
                       group_id: notice.group_id,
-                      message: `[CQ:at,qq=${notice.user_id}] ${reply}`,
+                      message: `[CQ:at,qq=${notice.user_id}] ${safeOutgoingText(reply)}`,
                     },
                   })
                 );
@@ -446,7 +448,7 @@ export class OneBotClient {
                 action: 'send_group_msg',
                 params: {
                   group_id: msgEvent.group_id,
-                  message: `[CQ:at,qq=${msgEvent.user_id}] ${reply}`,
+                  message: `[CQ:at,qq=${msgEvent.user_id}] ${safeOutgoingText(reply)}`,
                 },
               })
             );
@@ -480,4 +482,14 @@ export class OneBotClient {
       this.connect(wsUrl, accessToken);
     }, delayMs);
   }
+}
+
+const TEXT_ACTIONS = new Set(['send_group_msg', 'send_private_msg', 'send_msg', '_send_group_notice']);
+
+/** Outgoing text goes through safeOutgoingText whichever code path sends it. */
+export function withSafeText(action: string, params: Record<string, unknown>): Record<string, unknown> {
+  if (!TEXT_ACTIONS.has(action)) return params;
+  const out = { ...params };
+  for (const k of ['message', 'content']) if (typeof out[k] === 'string') out[k] = safeOutgoingText(out[k] as string);
+  return out;
 }

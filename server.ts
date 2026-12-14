@@ -39,6 +39,7 @@ import { ModerationRuntime, ModerationStore } from './src/bot/moderationRuntime'
 import { CommunityRuntime } from './src/bot/communityRuntime';
 import { buildPlayerReply, modLinks, wikiLineForInternal } from './src/bot/community';
 import { searchWiki, stripQuestionWords } from './src/bot/wiki';
+import { expandQueryAliases } from './src/bot/textUtils';
 import { describeLocKey, explainEvent } from './src/bot/scriptExplain';
 import {
   BotConfig,
@@ -585,8 +586,9 @@ async function processIncomingGroupMessage(opts: ProcessMessageOptions): Promise
   const query = gate.strippedQuery || opts.text;
   // Question filler ("会发生什么") matches unrelated sentences; search game text on the topic words.
   const core = stripQuestionWords(query) || query;
-  const hits = searchModKnowledge(core, scopedDocs, 5, modMap);
-  const wikiHits = community ? searchWiki(query, community.wikiSections(scopedModIds), 3) : [];
+  // "ROC" is how players write the country the game text calls by its Chinese name.
+  const hits = searchModKnowledge(expandQueryAliases(core), scopedDocs, 5, modMap);
+  const wikiHits = community ? searchWiki(expandQueryAliases(query), community.wikiSections(scopedModIds), 3) : [];
 
   // Players get wiki prose and in-game names; script source and file paths stay in internal groups.
   const nothingIndexed = scopedDocs.length === 0 && !community?.wikiSections(scopedModIds).length;
