@@ -100,8 +100,12 @@ class FakeBot {
   calls: { action: string; params: Record<string, any> }[] = [];
   atAllLeft = 10;
   failRequest = false;
+  online = true;
+  failSend = false;
   async callAction(action: string, params: Record<string, any>) {
     this.calls.push({ action, params });
+    if (action === 'get_status') return { data: { online: this.online, good: true } };
+    if (action === 'send_group_msg' && this.failSend) throw new Error('Direct client not logged in');
     if (action === 'get_group_at_all_remain') {
       return { data: { can_at_all: true, remain_at_all_count_for_group: 20, remain_at_all_count_for_uin: this.atAllLeft } };
     }
@@ -331,4 +335,26 @@ test('Bilibili uploads: first sight is remembered, retries 412, posts only new m
   assert.equal(bot.sent(GROUP).length, 1);
 
   assert.match(buildBiliVideoNotice([{ bvid: 'BV1ddddddddd', title: 't', pubdate: 1, desc: '字'.repeat(200) }]), /字{120}…\nhttps/);
+});
+
+test('QQ account offline: scheduled posts wait; a failed video post is retried', async () => {
+  const archives = [{ bvid: 'BV1aaaaaaaaa', title: '【欧陆风云5】旧', pubdate: 100, desc: '' }];
+  const fetchImpl = (async () => new Response(JSON.stringify({ code: 0, data: { archives } }))) as unknown as typeof fetch;
+  const { rt, bot } = runtime({ bili: { uid: '12345', keywords: [], atAll: false } }, fetchImpl);
+  rt.biliRetryMs = 0;
+  await rt.pollBili(); // first sight
+
+  archives.unshift({ bvid: 'BV1bbbbbbbbb', title: '【欧陆风云5】新', pubdate: 200, desc: '' });
+  bot.failSend = true;
+  assert.equal(await rt.pollBili(), false, 'a post that was not delivered is not done');
+  bot.failSend = false;
+  const tries = bot.sent(GROUP).length;
+  await rt.pollBili();
+  await rt.pollBili();
+  assert.equal(bot.sent(GROUP).slice(tries).filter((m) => m.includes('BV1bbbbbbbbb')).length, 1, 'retried and delivered once');
+
+  bot.online = false;
+  const before = bot.calls.length;
+  await rt.tick(new Date());
+  assert.ok(bot.calls.slice(before).every((c) => c.action === 'get_status'), 'nothing is sent or polled while offline');
 });

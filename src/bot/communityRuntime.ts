@@ -142,6 +142,7 @@ export class CommunityRuntime {
   private lastReleasePoll = 0;
   private lastSteamPoll = 0;
   private lastBiliPoll = 0;
+  private offlineSince = 0;
   /** Pause between retries after Bilibili's intermittent 412 anti-bot replies; tests set it to 0. */
   biliRetryMs = 10_000;
   private lastWikiSync = 0;
@@ -356,6 +357,16 @@ export class CommunityRuntime {
     if (this.ticking) return;
     this.ticking = true;
     try {
+      // While the QQ account is logged out every send fails; hold scheduled posts and new-item
+      // checks until it is back instead of marking them done.
+      if (!(await this.qqOnline())) {
+        if (!this.offlineSince) console.warn('[community] QQ account offline; scheduled posts wait for login');
+        this.offlineSince ||= now.getTime();
+        if (now.getTime() - this.lastWikiSync >= WIKI_SYNC_MS) await this.syncWikis();
+        return;
+      }
+      if (this.offlineSince) console.log('[community] QQ account back online');
+      this.offlineSince = 0;
       await this.runAnnouncements(now);
       await this.runSchedules(now);
       if (now.getTime() - this.lastSteamPoll >= STEAM_POLL_MS) {
@@ -587,6 +598,12 @@ export class CommunityRuntime {
       this.saveState();
       const sent = await this.sendAnnouncement(Number(g.groupId), buildBiliVideoNotice(fresh), w.atAll);
       console.log(`[bili] ${fresh.map((v) => v.bvid).join(',')} -> group ${g.groupId}: ${sent}`);
+      if (sent === 'failed') {
+        // Not delivered: keep the videos new so the next check posts them.
+        this.state.bili[key] = seen;
+        this.saveState();
+        complete = false;
+      }
     }
     return complete;
   }
@@ -612,6 +629,16 @@ export class CommunityRuntime {
       return useAll ? 'all' : 'plain';
     } catch {
       return 'failed';
+    }
+  }
+
+  /** False only when OneBot reports the QQ account itself as offline (kicked, logged out). */
+  private async qqOnline(): Promise<boolean> {
+    try {
+      const res = await this.bot.callAction('get_status', {});
+      return (res?.data ?? res)?.online !== false;
+    } catch {
+      return false;
     }
   }
 
